@@ -1,0 +1,8 @@
+node_modules/
+dist/
+web/dist/
+.ki/
+__pycache__/
+.venv/
+test-results/
+playwright-report/

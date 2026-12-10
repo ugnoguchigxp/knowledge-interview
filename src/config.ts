@@ -1,0 +1,94 @@
+import { resolve } from 'node:path';
+
+export class Problem extends Error {
+  readonly statusCode: number;
+
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export type Config = ReturnType<typeof configuration>;
+
+export function configuration(env: NodeJS.ProcessEnv = process.env) {
+  const dataDir = resolve(env.KI_DATA_DIR || '.ki');
+  const maxUploadBytes = Number(env.KI_MAX_UPLOAD_BYTES || 8 * 1024 ** 3);
+  const maxDurationUs = Math.round(Number(env.KI_MAX_DURATION_SECONDS || 3600) * 1e6);
+  const port = Number(env.KI_PORT || 4318);
+  if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 1 ||
+      !Number.isSafeInteger(maxDurationUs) || maxDurationUs < 1 ||
+      !Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error('KI_MAX_UPLOAD_BYTES、KI_MAX_DURATION_SECONDS、KI_PORT の値を確認してください。');
+  }
+  const tokens = new Map<string, string>();
+  if (env.KI_ACCESS_TOKENS) {
+    const supplied: unknown = JSON.parse(env.KI_ACCESS_TOKENS);
+    if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) {
+      throw new Error('KI_ACCESS_TOKENS にはアカウント名と鍵のJSONオブジェクトを指定してください。');
+    }
+    for (const [actor, token] of Object.entries(supplied)) {
+      if (!/^[A-Za-z0-9_-]{1,50}$/.test(actor) || typeof token !== 'string' || token.length < 24 || tokens.has(token)) {
+        throw new Error('アカウント名またはアクセス鍵の設定を確認してください。');
+      }
+      tokens.set(token, actor);
+    }
+  }
+  const host = env.KI_HOST || '127.0.0.1';
+  const permitted = new Set(
+    (env.KI_ALLOWED_PROVIDER_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean)
+      .map((s) => new URL(s).origin),
+  );
+  if (!['127.0.0.1', '::1', 'localhost'].includes(host) && tokens.size === 0) {
+    throw new Error('ループバック外での起動には KI_ACCESS_TOKENS が必要です。');
+  }
+  return {
+    dataDir, host, port, maxUploadBytes, maxDurationUs, tokens, permitted,
+    organizationAdmins: new Set(tokens.size ? (env.KI_ORGANIZATION_ADMINS || '').split(',').map((name) => name.trim()).filter(Boolean) : ['local']),
+    asrUrl: env.KI_ASR_URL,
+    asrModel: env.KI_ASR_MODEL || 'qwen3-asr-1.7b',
+    whisperBin: env.KI_WHISPER_BIN || resolve(dataDir, 'models/whisper-cli'),
+    whisperModel: env.KI_WHISPER_MODEL || resolve(dataDir, 'models/ggml-small-q5_1.bin'),
+    secondWhisperModel: env.KI_WHISPER_SECOND_MODEL,
+    python: env.KI_MODEL_PYTHON,
+    mlxPython: env.KI_MLX_PYTHON,
+    temporalModel: env.KI_TEMPORAL_MODEL || 'MCG-NJU/TimeLens2-2B',
+    visionModel: env.KI_VISION_MODEL,
+    alignmentModel: env.KI_ALIGNMENT_MODEL,
+    vadModel: env.KI_VAD_MODEL,
+    ocrModel: env.KI_OCR_MODEL,
+    diarizationModel: env.KI_DIARIZATION_MODEL,
+    embeddingModel: env.KI_EMBEDDING_MODEL,
+    rerankerModel: env.KI_RERANKER_MODEL,
+    visualEmbeddingModel: env.KI_VISUAL_EMBEDDING_MODEL,
+    visualRerankerModel: env.KI_VISUAL_RERANKER_MODEL,
+    llmUrl: env.KI_LLM_URL,
+    llmModel: env.KI_LLM_MODEL,
+    knowledgeModel: env.KI_KNOWLEDGE_MODEL,
+    knowledgeMlx: env.KI_KNOWLEDGE_RUNTIME === 'mlx',
+    providerKey: env.KI_PROVIDER_KEY,
+    ffmpeg: env.KI_FFMPEG || 'ffmpeg',
+    ffprobe: env.KI_FFPROBE || 'ffprobe',
+    chromium: env.KI_CHROMIUM || (process.platform === 'darwin'
+      ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined),
+  };
+}
+
+export function providerEndpoint(config: Config, address: string, route: string): URL {
+  const url = new URL(address);
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      (!local && !config.permitted.has(url.origin))) {
+    throw new Problem(403, 'Providerの接続先が許可されていません。');
+  }
+  url.search = '';
+  url.hash = '';
+  url.pathname = url.pathname.replace(/\/$/, '') + route;
+  return url;
+}
+
+export const now = () => new Date().toISOString();
+
+export function messageOf(error: unknown): string {
+  return error instanceof Problem ? error.message : '処理に失敗しました。入力と実行環境を確認してください。';
+}

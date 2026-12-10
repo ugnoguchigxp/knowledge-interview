@@ -1,0 +1,538 @@
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { CandidateGroup, KnowledgeBody, Segment } from './contracts.js';
+import { Problem, messageOf, type Config } from './config.js';
+import {
+  assetDir, containedPath, cutClip, cutOriginalAudio, extractFrames, ffmpegBase, inputArgs,
+  prepareMedia, sampleFrames, seconds, waveform, type FrameSample, type PreparedMedia,
+} from './media.js';
+import { run } from './process.js';
+import { generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
+import { Store, type Asset, type ClaimedJob, type StoredEvidence } from './store.js';
+
+type Span = { startUs: number; endUs: number };
+type PlannedGroup = Omit<CandidateGroup, 'evidenceIds'> & { frames: FrameSample[] };
+type JobOptions = {
+  signal?: AbortSignal; onError?: (error: unknown) => void;
+  onStage?: (stage: string, milliseconds: number, reused: boolean) => void;
+};
+const bounds = (startUs: number, endUs: number, durationUs: number): Span =>
+  ({ startUs: Math.max(0, startUs), endUs: Math.min(durationUs, endUs) });
+const inWindow = (time: number, range: Span) => time >= range.startUs && time <= range.endUs;
+
+export function planFrames(
+  frames: FrameSample[], segments: Segment[], durationUs: number, estimates: ReadonlyMap<string, Span[]> = new Map(),
+): PlannedGroup[] {
+  const groups: PlannedGroup[] = [];
+  for (const s of distributed(segments, 120)) {
+    const window = bounds(s.startUs - 15_000_000, s.endUs + 12_000_000, durationUs);
+    const detected = estimates.get(s.id);
+    const closest = (frame: FrameSample) => Math.abs(frame.timeUs - (s.startUs + s.endUs) / 2);
+    const estimated = (frame: FrameSample) => detected?.some((span) =>
+      inWindow(frame.timeUs, bounds(span.startUs - 200_000, span.endUs + 900_000, durationUs))) === true;
+    const candidates = frames.filter((frame) => inWindow(frame.timeUs, window));
+    const corroborated = candidates.some((frame) => estimated(frame) && frame.change > .012);
+    const ranked = (detected?.length === 0 ? [] : candidates.filter((frame) => frame.quality > .16 || frame.change > .012))
+      .map((frame) => ({
+        frame, score: frame.quality * 0.55 + Math.min(frame.change / 0.08, 1.3) * 0.8 +
+          0.4 / (1 + closest(frame) / 4_000_000) + (corroborated && estimated(frame) ? .11 : 0),
+      })).sort((a, b) => b.score - a.score);
+    const chosen: FrameSample[] = [];
+    for (const { frame } of ranked) {
+      if (chosen.some((existing) => Math.abs(existing.timeUs - frame.timeUs) < 600_000 ||
+          (frame.fingerprint !== undefined && existing.fingerprint === frame.fingerprint))) continue;
+      chosen.push(frame);
+      if (chosen.length === 3) break;
+    }
+    const selection = corroborated && detected?.length
+      ? { startUs: Math.min(...detected.map((r) => r.startUs)), endUs: Math.max(...detected.map((r) => r.endUs)) } : window;
+    groups.push({
+      ...selection, segmentId: s.id, label: s.text.slice(0, 200), frames: chosen,
+      reason: chosen.length === 0 ? '関連する画面を特定できませんでした。'
+        : corroborated ? '発話の前後を探索し、映像変化と重なる動画モデルの推定を順位に反映しました。'
+          : '発話の前後から映像の変化と見やすさを用いて抽出しました。内容は原本で確認してください。',
+    });
+  }
+  if (segments.length === 0) {
+    const events = frames.filter((f) => f.change > 0.011).sort((a, b) => b.change - a.change);
+    const selected: FrameSample[] = [];
+    for (const frame of events) {
+      if (selected.some((f) => Math.abs(f.timeUs - frame.timeUs) < 2_000_000)) continue;
+      selected.push(frame);
+      if (selected.length === 12) break;
+    }
+    for (const frame of selected.sort((a, b) => a.timeUs - b.timeUs)) {
+      groups.push({
+        ...bounds(frame.timeUs - 1_000_000, frame.timeUs + 2_000_000, durationUs),
+        segmentId: null, label: '映像内の状態変化',
+        frames: [frame], reason: '発話の指定がないため、局所的な映像変化から提案しました。',
+      });
+    }
+    if (!selected.length) groups.push({
+      startUs: 0, endUs: durationUs, segmentId: null, label: '映像の確認',
+      frames: [], reason: '画像を提案できる変化を特定できませんでした。',
+    });
+  }
+  return groups;
+}
+
+async function optional<T>(notices: string[], label: string, signal: AbortSignal, work: () => Promise<T>) {
+  try { return await work(); } catch {
+    signal.throwIfAborted();
+    notices.push(label + 'の結果を取得できませんでした。');
+    return undefined;
+  }
+}
+
+async function audioSlice(config: Config, input: string, span: Span, dest: string, denoise: boolean, signal: AbortSignal) {
+  await run(config.ffmpeg, [
+    ...ffmpegBase, ...inputArgs(input), '-ss', seconds(span.startUs), '-t', seconds(span.endUs - span.startUs),
+    ...(denoise ? ['-af', 'highpass=f=70,afftdn=nf=-25'] : []), '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', dest,
+  ], { signal });
+}
+
+async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset: Asset, prepared: PreparedMedia,
+  directory: string, prefix: string, signal: AbortSignal, notices: string[]) {
+  if (!prepared.audio || !asset.info.audio) {
+    notices.push('音声トラックがありません。');
+    return { primary: [], candidate: [], provider: '音声トラックなし', timeSource: '原本時刻' };
+  }
+  const source = containedPath(directory, prepared.audio);
+  const acting = (origin: string, kind: 'audio' | 'transcript') => store.allowProvider(asset.projectId, origin, kind);
+  const baseTranscript = store.transcript(asset.id, asset.transcriptId);
+  const requested = job.section ?? { startUs: 0, endUs: asset.info.durationUs };
+  const range = { ...requested, startUs: Math.max(requested.startUs, asset.info.audio.startUs - asset.info.originUs) };
+  const ranges: Span[] = [];
+  const levels = await waveform(source, 512);
+  if (levels.every((p) => p < 0.002)) {
+    notices.push('音量が低く、発話が見つかりませんでした。');
+    return { primary: [], candidate: [], provider: '発話なし', timeSource: '原本時刻' };
+  }
+  let speechRanges: Span[] | undefined;
+  if (config.python && config.vadModel && job.mode !== 'Fast') {
+    speechRanges = await optional(notices, 'Silero VAD', signal, async () => {
+      const response = await localModel(config, 'vad', config.vadModel!, { path: source }, signal);
+      if (!Array.isArray(response)) throw new Error('VAD result');
+      const valid: Span[] = [];
+      for (const v of response) {
+        if (typeof v?.start !== 'number' || typeof v?.end !== 'number' || v.end <= v.start) continue;
+        const from = Math.max(range.startUs, Math.round(v.start * 1e6) - 300_000);
+        const to = Math.min(range.endUs, Math.round(v.end * 1e6) + 300_000);
+        if (to <= from) continue;
+        const last = valid.at(-1);
+        if (last && from - last.endUs < 1_200_000 && to - last.startUs < 90_000_000) last.endUs = to;
+        else valid.push({ startUs: from, endUs: to });
+      }
+      return valid;
+    });
+  }
+  for (const area of speechRanges ?? [range]) {
+    for (let cursor = area.startUs; cursor < area.endUs; cursor += 89_000_000) {
+      const endUs = Math.min(area.endUs, cursor + 90_000_000);
+      ranges.push({ startUs: cursor, endUs });
+      if (endUs === area.endUs) break;
+    }
+  }
+  const terms = store.approvedTerms(asset.projectId)
+    .map((term) => term.spelling).slice(0, 40).join('、');
+  const found: Segment[] = [];
+  let provider = '発話なし';
+  let timeSource = '原本時刻';
+  for (const [index, chunk] of ranges.entries()) {
+    const partial = ranges.length > 1 || chunk.startUs > 0 || chunk.endUs < asset.info.durationUs;
+    const wave = partial ? join(directory, prefix + '-audio-' + index + '.wav') : source;
+    if (partial) await audioSlice(config, source, chunk, wave, false, signal);
+    const result = await transcribe(config, wave, chunk.endUs - chunk.startUs, chunk.startUs,
+      join(directory, 'asr-' + job.id.slice(0, 8) + '-' + job.token.slice(0, 8) + '-' + index), acting, signal, false, terms);
+    provider = result.provider;
+    timeSource = result.timeSource;
+    for (const line of result.segments) {
+      const previous = found.at(-1);
+      if (previous && line.startUs < previous.endUs && line.text === previous.text) continue;
+      found.push(line);
+    }
+  }
+  const outside = job.section ? baseTranscript?.segments.filter((s) => s.endUs <= range.startUs || s.startUs >= range.endUs) || [] : [];
+  const merge = (lines: Segment[]) => [...outside, ...lines].sort((a, b) => a.startUs - b.startUs || a.endUs - b.endUs);
+  let primary = merge(found);
+  let candidate: Segment[] = [];
+  if (job.mode !== 'Fast' && found.length) {
+    const doubtful = found.filter((line) => line.endUs - line.startUs <= 24_000_000 && (
+      /\d|[A-Z]{2}|\bno\b|ない|禁止/u.test(line.text) || (line.score != null && line.score < 0.5) ||
+      line.text.length / Math.max((line.endUs - line.startUs) / 1e6, 0.2) > 16 ||
+      line.text.trim().length < 5
+    ));
+    const alternatives = await optional(notices, '部分再認識', signal, async () => {
+      const byId = new Map<string, Segment>();
+      const selected = doubtful.slice(0, job.mode === 'Balanced' ? 4 : 8);
+      for (const [index, line] of selected.entries()) {
+        const span = bounds(line.startUs - 300_000, line.endUs + 350_000, asset.info.durationUs);
+        const wave = join(directory, prefix + '-retry-audio-' + index + '.wav');
+        await audioSlice(config, source, span, wave, true, signal);
+        const result = await transcribe(config, wave, span.endUs - span.startUs, span.startUs,
+          join(directory, prefix + '-re-asr-' + index), acting, signal, true, terms);
+        const text = result.segments.map((s) => s.text).join(' ').trim();
+        if (text && text !== line.text) {
+          const { words: _words, score: _score, ...rest } = line;
+          byId.set(line.id, { ...rest, text: text.slice(0, 6000) });
+        }
+      }
+      return byId;
+    });
+    if (alternatives?.size) candidate = primary.map((line) => alternatives.get(line.id) || line);
+  }
+
+  if (config.python && config.diarizationModel && job.mode !== 'Fast' && primary.length) {
+    const speakers = await optional(notices, '話者分離', signal, async () => {
+      const result = await localModel(config, 'diarize', config.diarizationModel!, { path: source }, signal);
+      if (!Array.isArray(result)) throw new Error('diarization result');
+      return result.filter((s) => typeof s?.speaker === 'string' && Number.isFinite(s.start) && Number.isFinite(s.end));
+    });
+    if (speakers?.length) primary = primary.map((line) => {
+      const overlap = (s: { start: number; end: number }) =>
+        Math.min(s.end * 1e6, line.endUs) - Math.max(s.start * 1e6, line.startUs);
+      const choices = speakers.filter((s) => overlap(s) > 0).sort((a, b) => overlap(b) - overlap(a));
+      return choices.length ? { ...line, speaker: choices[0].speaker.slice(0, 100) } : line;
+    });
+  }
+  return { primary, candidate, provider, timeSource };
+}
+
+async function aligned(config: Config, source: string, segments: Segment[], directory: string,
+  prefix: string, section: Span | null, signal: AbortSignal, notices: string[]) {
+  if (!config.python || !config.alignmentModel) {
+    notices.push('語句時刻の照合にはForced Alignerの設定が必要です。');
+    return undefined;
+  }
+  return await optional(notices, '語句時刻の照合', signal, async () => {
+    const entries = [];
+    const lines = segments.filter((s) => (!section || (s.startUs < section.endUs && s.endUs > section.startUs))
+      && s.text.trim() && s.endUs - s.startUs <= 90_000_000).slice(0, 120);
+    if (lines.length === 0) return undefined;
+    for (const [index, line] of lines.entries()) {
+      const path = join(directory, prefix + '-align-' + index + '.wav');
+      await audioSlice(config, source, line, path, false, signal);
+      entries.push({ path, text: line.text });
+    }
+    const results = await localModel(config, 'align', config.alignmentModel!, { entries }, signal);
+    if (!Array.isArray(results) || results.length !== lines.length) throw new Error('alignment result');
+    const durations = new Map<string, Segment['words']>();
+    for (const [index, line] of lines.entries()) {
+      const rows = results[index];
+      if (!Array.isArray(rows)) continue;
+      durations.set(line.id, rows.flatMap((w) => {
+        if (!w || typeof w.text !== 'string' || !Number.isFinite(w.start) || !Number.isFinite(w.end)) return [];
+        const startUs = line.startUs + Math.round(w.start * 1e6);
+        const endUs = line.startUs + Math.round(w.end * 1e6);
+        return startUs >= line.startUs && endUs > startUs && endUs <= line.endUs
+          ? [{ text: w.text.slice(0, 500), startUs, endUs }] : [];
+      }).slice(0, 500));
+    }
+    if (!Array.from(durations.values()).some((words) => words?.length)) {
+      notices.push('照合できた語句時刻がありません。');
+      return undefined;
+    }
+    return segments.map((line) => durations.has(line.id) ? { ...line, words: durations.get(line.id) } : line);
+  });
+}
+
+async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMedia, original: string,
+  segments: Segment[], mode: ClaimedJob['mode'], directory: string, prefix: string, signal: AbortSignal, notices: string[],
+  section: Span | null, existing: StoredEvidence[], queryHints: ReadonlyMap<string, string>) {
+  const frames = (await sampleFrames(config, original, asset.info, signal)).filter((frame) =>
+    !section || inWindow(frame.timeUs, bounds(section.startUs - 15_000_000, section.endUs + 12_000_000, asset.info.durationUs)));
+  const estimates = new Map<string, Span[]>();
+  const playback = containedPath(directory, prepared.playback);
+  if (segments.length > 120) notices.push('長尺素材の根拠候補は、全体を通じて120件の発話を選んで作成しました。');
+  if (config.python && asset.info.video && mode !== 'Fast' && segments.length) {
+    await optional(notices, '動画モデルによる区間推定', signal, async () => {
+      const selected = distributed(segments, 8);
+      if (selected.length < segments.length) notices.push('動画モデルによる区間推定は、全体から選んだ8件の発話に実行しました。');
+      const windows = await Promise.all(selected.map(async (s, index) => {
+        const range = bounds(s.startUs - 12_000_000, s.endUs + 12_000_000, asset.info.durationUs);
+        const path = join(directory, prefix + '-search-' + index + '.mp4');
+        await cutClip(config, playback, Math.max(0, range.startUs - prepared.playbackOffsetUs),
+          range.endUs - prepared.playbackOffsetUs, path, false, signal);
+        return { s, range, path, query: queryHints.get(s.id) || s.text };
+      }));
+      const result = await localModel(config, 'temporal', config.temporalModel,
+        { requests: windows.map((w) => ({ path: w.path, query: w.query, fps: 2 })) }, signal);
+      if (!Array.isArray(result) || result.length !== windows.length) throw new Error('temporal result');
+      for (const [index, window] of windows.entries()) {
+        try {
+          if (typeof result[index] !== 'string') throw new Error('temporal output');
+          const data = parseJsonReply(result[index]);
+          estimates.set(window.s.id, parseSpans(data, window.range.startUs, window.range.endUs - window.range.startUs));
+        } catch {
+          notices.push('区間推定を確認できない発話があります。');
+        }
+      }
+    });
+  } else if (asset.info.video && mode !== 'Fast') {
+    notices.push('区間推定の動画モデルが未設定のため、映像変化と発話時刻を使いました。');
+  }
+
+  const planned = asset.info.video ? planFrames(frames, segments, asset.info.durationUs, estimates) : [];
+  const images: StoredEvidence[] = [];
+  const groups: CandidateGroup[] = [];
+  const unique = [...new Map(planned.flatMap((g) => g.frames).map((f) => [f.pts, f])).values()]
+    .sort((a, b) => a.timeUs - b.timeUs);
+  const byPts = new Map<string, StoredEvidence>();
+  const rawImages = new Map(existing.filter((e) => e.kind === 'image' && e.pts !== null && e.parentId === null).map((e) => [e.pts, e]));
+  const missing: FrameSample[] = [];
+  for (const frame of unique) {
+    const found = rawImages.get(frame.pts);
+    if (found && (await stat(containedPath(directory, found.path)).catch(() => null))?.size) byPts.set(frame.pts, found);
+    else missing.push(frame);
+  }
+  await extractFrames(config, original, asset.info, missing, join(directory, prefix + '-frame-%04d.png'), signal);
+  for (const [i, frame] of missing.entries()) {
+    const path = prefix + '-frame-' + String(i).padStart(4, '0') + '.png';
+    if (!(await stat(containedPath(directory, path))).size) throw new Problem(422, '原本フレームの抽出を確認できません。');
+    const evidence: StoredEvidence = {
+      id: randomUUID(), assetId: asset.id, kind: 'image', path, pts: frame.pts, timeBase: frame.timeBase,
+      startUs: frame.timeUs, endUs: null, reason: '原本の提示時刻から抽出', parentId: null, streamIndex: asset.info.video?.index,
+    };
+    images.push(evidence);
+    byPts.set(frame.pts, evidence);
+  }
+
+  const observations = new Map<string, string[]>();
+  const candidates = planned.filter((g) => g.segmentId && g.frames.length).slice(0, 12);
+  const paths = candidates.map((g) => ({
+    query: queryHints.get(g.segmentId!) || g.label,
+    images: g.frames.map((f) => containedPath(directory, byPts.get(f.pts)!.path)),
+  }));
+  if (mode !== 'Fast' && config.python && candidates.length && (config.visualEmbeddingModel || config.visualRerankerModel)) {
+    for (const [task, model] of [['visual-embed', config.visualEmbeddingModel], ['visual-rerank', config.visualRerankerModel]]) {
+      if (!model) continue;
+      const results = await optional(notices, '画像と発話の照合', signal, () => localModel(config, task!, model, { entries: paths }, signal));
+      if (!Array.isArray(results)) continue;
+      for (const [index, candidate] of candidates.entries()) {
+        const scores = results[index];
+        if (!Array.isArray(scores) || scores.length !== candidate.frames.length ||
+            scores.some((value) => typeof value !== 'number' || !Number.isFinite(value))) continue;
+        const ordered = candidate.frames.map((frame, slot) => ({ frame, score: scores[slot] }))
+          .sort((a, b) => b.score - a.score).map(({ frame }) => frame);
+        candidate.frames = ordered;
+        paths[index].images = ordered.map((frame) => containedPath(directory, byPts.get(frame.pts)!.path));
+        candidate.reason += ' 画像と発話の関連度で順位を調整しました。';
+      }
+    }
+  }
+  const best = paths.map((entry) => entry.images[0]);
+  if (mode !== 'Fast' && config.python && config.ocrModel && best.length) {
+    const results = await optional(notices, '画面内文字の読み取り', signal, () => localModel(config, 'ocr', config.ocrModel!, { paths: best }, signal));
+    if (Array.isArray(results)) results.forEach((values, index) => {
+      if (Array.isArray(values) && candidates[index]?.segmentId) {
+        const text = values.filter((s) => typeof s === 'string').join(' ').slice(0, 500);
+        if (text) observations.set(candidates[index].segmentId!, ['画像の読み取り候補: ' + text]);
+      }
+    });
+  }
+  if (mode === 'High Accuracy' && config.python && config.visionModel && best.length) {
+    const results = await optional(notices, '画像の確認', signal, () => localModel(config, 'vision', config.visionModel!,
+      { requests: best.map((path, index) => ({ path, query: candidates[index].label })) }, signal));
+    if (Array.isArray(results)) results.forEach((value, index) => {
+      const id = candidates[index]?.segmentId;
+      if (id && typeof value === 'string') observations.set(id, [...(observations.get(id) || []), value.slice(0, 650)]);
+    });
+  }
+  for (const { frames, ...group } of planned) {
+    groups.push({ ...group, evidenceIds: frames.map((f) => byPts.get(f.pts)!.id),
+      ...(group.segmentId && observations.has(group.segmentId) ? { observations: observations.get(group.segmentId) } : {}) });
+  }
+
+  // Use the strongest isolated changes to propose a clip with surrounding context.
+  const events: FrameSample[] = [];
+  for (const f of frames.filter((f) => f.change > 0.015).sort((a, b) => b.change - a.change)) {
+    if (events.some((event) => Math.abs(event.timeUs - f.timeUs) < 2_500_000)) continue;
+    events.push(f);
+    if (events.length >= 3) break;
+  }
+  for (const [i, f] of events.entries()) {
+    const range = bounds(f.timeUs - 1_100_000, f.timeUs + 2_500_000, asset.info.durationUs);
+    if (range.endUs - range.startUs < 500_000) continue;
+    if (existing.some((entry) => entry.kind === 'video' && entry.startUs === range.startUs && entry.endUs === range.endUs)) continue;
+    const path = prefix + '-operation-' + i + '.mp4';
+    await cutClip(config, playback, Math.max(0, range.startUs - prepared.playbackOffsetUs),
+      range.endUs - prepared.playbackOffsetUs, containedPath(directory, path), false, signal);
+    images.push({ id: randomUUID(), assetId: asset.id, kind: 'video', path, ...range, pts: f.pts, streamIndex: asset.info.video?.index,
+      timeBase: f.timeBase, reason: '映像内の状態変化とその前後', parentId: null });
+  }
+  if (prepared.audio && asset.info.audio) {
+    const levels = await waveform(containedPath(directory, prepared.audio), 256);
+    const transients = levels.map((level, index) => ({
+      timeUs: Math.round((index + 0.5) * asset.info.durationUs / levels.length),
+      level: level - Math.max(levels[index - 1] || 0, levels[index + 1] || 0),
+    })).filter((point) => point.level > 0.09 && !segments.some((s) => inWindow(point.timeUs, s)))
+      .sort((a, b) => b.level - a.level).slice(0, 3);
+    for (const [index, point] of transients.entries()) {
+      const range = bounds(point.timeUs - 1_000_000, point.timeUs + 1_600_000, asset.info.durationUs);
+      const path = prefix + '-sound-' + index + '.wav';
+      if (range.endUs <= asset.info.audio.startUs - asset.info.originUs + 250_000) continue;
+      if (existing.some((entry) => entry.kind === 'audio' && entry.startUs === range.startUs && entry.endUs === range.endUs)) continue;
+      await cutOriginalAudio(config, original, asset.info, range.startUs, range.endUs, containedPath(directory, path), signal);
+      images.push({ id: randomUUID(), assetId: asset.id, kind: 'audio', path, ...range, pts: null, timeBase: null, streamIndex: asset.info.audio.index,
+        reason: '発話区間外で目立つ音の変化。原音から切り出した確認候補', parentId: null });
+    }
+  }
+  return { groups, evidence: images, observations: [...observations.entries()] };
+}
+
+function humanQueries(store: Store, asset: string, transcriptId: string | null) {
+  const hints = new Map<string, string>();
+  for (const item of store.items(asset)) {
+    if (item.origin !== 'human' || item.draft.transcriptId !== transcriptId) continue;
+    for (const claim of item.draft.body.claims) for (const id of claim.segmentIds) {
+      if (!hints.has(id) && claim.source !== '推定' && claim.source !== '未確認') {
+        hints.set(id, (item.draft.body.title + '\n' + claim.text).slice(0, 900));
+      }
+    }
+  }
+  return hints;
+}
+
+function distributed<T>(items: T[], limit: number) {
+  if (items.length <= limit) return items;
+  return Array.from({ length: limit }, (_, index) => items[Math.round(index * (items.length - 1) / (limit - 1))]);
+}
+
+async function cleanAttempts(config: Config, store: Store, job: ClaimedJob, ownTrialOnly: boolean) {
+  try {
+    const asset = store.asset(job.assetId);
+    const directory = assetDir(config, asset.id);
+    const retained = new Set([asset.path, asset.prepared?.playback, asset.prepared?.audio,
+      ...store.evidence(asset.id).map((entry) => entry.path)]);
+    const prefix = job.id.slice(0, 8) + '-' + (ownTrialOnly ? job.token.slice(0, 8) + '-' : '');
+    const transient = (await readdir(directory)).filter((path) =>
+      !retained.has(path) && (path.startsWith('run-' + prefix) || path.startsWith('asr-' + prefix)));
+    await Promise.all(transient.map((path) => rm(containedPath(directory, path), { force: true })));
+  } catch { /* A deleted asset or directory may already have been collected. */ }
+}
+
+export async function processClaim(config: Config, store: Store, job: ClaimedJob, options: JobOptions = {}) {
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+  const lease = setInterval(() => {
+    try { if (!store.heartbeat(job)) controller.abort(); }
+    catch { controller.abort(); }
+  }, 650);
+  lease.unref();
+  const notices: string[] = [];
+  try {
+    const asset = store.asset(job.assetId);
+    const directory = assetDir(config, asset.id);
+    const original = containedPath(directory, asset.path);
+    const prefix = 'run-' + job.id.slice(0, 8) + '-' + job.token.slice(0, 8);
+    if (job.attempts > 1) await cleanAttempts(config, store, job, false);
+    await mkdir(directory, { recursive: true });
+    async function stage<I, O>(key: string, label: string, progress: number, action: () => Promise<I>,
+      save: (value: I) => O, providers: (value: I) => (string | undefined)[] = () => []): Promise<O> {
+      signal.throwIfAborted();
+      const existing = store.step<O>(job.id, key);
+      if (existing !== undefined) { options.onStage?.(key, 0, true); return existing; }
+      store.progress(job, label, progress);
+      const started = performance.now();
+      const input = await action();
+      signal.throwIfAborted();
+      const elapsedMs = Math.round(performance.now() - started);
+      const result = store.commitStep(job, key, () => save(input), {
+        jobId: job.id, stage: key, elapsedMs, providers: providers(input).flatMap((model) => model
+          ? [model.startsWith('/') ? basename(model) : model] : []),
+        sourceSha256: asset.sha256, version: '0.1.0',
+      });
+      options.onStage?.(key, elapsedMs, false);
+      return result;
+    }
+
+    const prepared = asset.prepared || await stage('media', '閲覧用メディアを作成', 10,
+      () => prepareMedia(config, original, asset.info, directory, prefix, signal),
+      (value) => {
+        store.prepare(asset.id, value);
+        return value;
+      }, () => ['FFmpeg']);
+
+    let transcript = store.transcript(asset.id, asset.transcriptId);
+    if (job.scope === 'all' || job.scope === 'audio') {
+      const id = await stage('speech', '文字起こし', 30,
+        () => analyzeAudio(config, store, job, asset, prepared, directory, prefix, signal, notices),
+        (value) => {
+          const id = store.addTranscript(asset.id, value.primary, value.provider, value.timeSource, asset.transcriptId);
+          if (value.candidate.length) store.addTranscript(asset.id, value.candidate, '部分再認識候補', value.timeSource, id, false);
+          return id;
+        }, (value) => [value.provider, job.mode === 'Fast' ? undefined : config.secondWhisperModel]);
+      if (!transcript) transcript = store.transcript(asset.id, id);
+    }
+    if ((job.scope === 'alignment' || (job.scope === 'all' && job.mode === 'High Accuracy')) && transcript?.segments.length && prepared.audio) {
+      const base = transcript;
+      const id = await stage('align', '語句時刻を照合', 46,
+        () => aligned(config, containedPath(directory, prepared.audio!), base.segments, directory, prefix, job.section, signal, notices),
+        (value) => value ? store.addTranscript(asset.id, value, 'Forced Aligner候補', '原音と語句の照合', base.id, false) : null,
+        (value) => value ? [config.alignmentModel] : []);
+      if (id) notices.push('語句時刻を照合した版を文字起こし候補に保存しました。');
+    }
+    const allSegments = transcript?.segments || [];
+    const selected = job.section ? allSegments.filter((s) => s.endUs > job.section!.startUs && s.startUs < job.section!.endUs) : allSegments;
+    let groups = asset.groups;
+    let observations: [string, string[]][] = groups.flatMap((group) =>
+      group.segmentId && group.observations?.length ? [[group.segmentId, group.observations]] : []);
+    if (job.scope === 'all' || job.scope === 'visual') {
+      const value = await stage('visual', '根拠画像とクリップを抽出', 58,
+        () => buildEvidence(config, asset, prepared, original, selected, job.mode, directory, prefix, signal, notices,
+          job.section, store.evidence(asset.id), humanQueries(store, asset.id, transcript?.id ?? null)),
+        (value) => {
+          for (const entry of value.evidence) store.addEvidence(entry);
+          const outside = job.section ? groups.filter((group) => {
+            if (group.segmentId) return !selected.some((segment) => segment.id === group.segmentId);
+            return group.endUs <= job.section!.startUs || group.startUs >= job.section!.endUs;
+          }) : [];
+          const combined = [...outside, ...value.groups].sort((a, b) => a.startUs - b.startUs);
+          store.setGroups(asset.id, combined);
+          return { groups: combined, observations: value.observations };
+        }, () => ['FFmpeg', ...(job.mode === 'Fast' || !asset.info.video ? [] : [
+          config.python ? config.temporalModel : undefined, config.ocrModel, config.visualEmbeddingModel,
+          config.visualRerankerModel, job.mode === 'High Accuracy' ? config.visionModel : undefined,
+        ])]);
+      groups = value.groups;
+      observations = value.observations;
+    }
+
+    if (job.scope === 'all' || job.scope === 'knowledge') {
+      const images = new Map(groups.filter((group) => group.segmentId).map((group) => [group.segmentId!, group.evidenceIds]));
+      await stage('knowledge', 'レビュー候補を保存', 84, async () => {
+        const generated = await optional(notices, '構造化知識の生成', signal, () => generateKnowledge(config, selected,
+          observations.map(([segmentId, observations]) => ({ segmentId, observations })),
+          (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal));
+        if (!generated?.length && selected.length) {
+          notices.push('確認できる発話を引用したレビュー候補を作成しました。');
+        }
+        let bodies: KnowledgeBody[] = generated?.length ? generated.map((body) => ({
+          ...body, claims: body.claims.map((claim) => ({
+            ...claim, evidenceIds: [...new Set(claim.segmentIds.flatMap((id) => images.get(id) || []))].slice(0, 2),
+          })),
+        })) : quotedKnowledge(distributed(selected, 50), images);
+        if (!bodies.length && !selected.length) {
+          bodies = groups.filter((g) => g.evidenceIds.length).slice(0, 12).map((g) => ({
+            kind: '未解決質問', title: g.label, conditions: '',
+            claims: [{ text: 'この映像区間で確認すべき設備の状態や操作を記録してください。', source: '未確認',
+              segmentIds: [], evidenceIds: g.evidenceIds.slice(0, 2) }],
+            questions: ['映像の変化はどの操作や設備の状態に対応しますか？'], related: [],
+          }));
+        }
+        return { bodies, generated: !!generated?.length };
+      }, (value) => value.bodies.map((candidate) => store.addCandidate(asset.id, transcript?.id ?? null, candidate).id),
+      (value) => [value.generated ? config.llmModel || config.knowledgeModel : '発話・観測の引用']);
+    }
+    signal.throwIfAborted();
+    store.finish(job, 'succeeded', null, [...new Set(notices)]);
+  } catch (error) {
+    options.onError?.(error);
+    const state = store.job(job.id).cancelRequested ? 'cancelled' : 'failed';
+    store.finish(job, state, messageOf(error), [...new Set(notices)]);
+  } finally {
+    clearInterval(lease);
+    await cleanAttempts(config, store, job, true);
+  }
+}
