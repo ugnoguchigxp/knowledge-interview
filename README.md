@@ -51,7 +51,7 @@ pnpm ki search "点灯"
 | [解説動画](docs/guide-presentation.md) | 構成の作成・承認、描画、検査、設定 |
 | [オプションのモデル](docs/models.md) | 区間推定・埋め込み・OCRなどの追加モデル |
 | [運用](docs/operations.md) | 一括起動、Docker、Linuxへの導入、環境変数、バックアップ |
-| [開発](docs/development.md) | lint・整形、テスト、カバレッジ、CI、回帰試験の期待値の更新 |
+| [開発](docs/development.md) | lint、テスト、カバレッジ、CI、回帰試験の期待値の更新 |
 | [設計とAPI](docs/architecture.md) | 構成、時刻と静止画、版とジョブ、API |
 | [開発計画](docs/plan.md) | 当初の開発計画（MVPの範囲、技術スタック、評価） |
 | [受け入れ記録](docs/acceptance.md) | 検証環境、素材、結果 |
