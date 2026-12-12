@@ -13,8 +13,9 @@ export const captionMinUs = 1_500_000;
 export const speechCharsPerSecond = 6;
 export const glossaryLimit = 5;
 
-/** 空白を除いた文字数。 */
-export const charCount = (text: string) => [...text.replace(/\s/gu, '')].length;
+/** 空白や制御文字だけの字幕は、映像やVTTに表示する本文として数えない。 */
+const visibleText = (text: string) => text.replace(/[\s\p{Cc}\p{Cf}]/gu, '');
+export const charCount = (text: string) => [...visibleText(text)].length;
 /** 字幕の行数。改行で区切り、各行は24字で折り返す。 */
 export function captionLines(text: string): number {
   return text.split(/\r?\n/u).reduce((sum, line) => sum + Math.max(1, Math.ceil([...line].length / captionLineChars)), 0);
@@ -44,7 +45,8 @@ function keyframesOutside(frames: readonly RectKeyframe[] | undefined, durationU
 
 function lintScene(scene: Scene, add: Add) {
   const duration = scene.durationUs;
-  lintCaptions(scene.captions, duration, add);
+  const captions = scene.captions.toSorted((a, b) => a.startUs - b.startUs || a.endUs - b.endUs);
+  lintCaptions(captions, duration, add);
 
   for (const overlay of scene.overlays) {
     const extra = { overlayId: overlay.id };
@@ -84,22 +86,30 @@ function lintScene(scene: Scene, add: Add) {
     add('error', 'narration-too-long', '語りの推定時間（' + (speechUs(scene.narration.text) / 1e6).toFixed(1)
       + '秒）が場面の尺（' + (duration / 1e6).toFixed(1) + '秒）を超えています。');
   }
-  if (scene.narration && !scene.captions.length) {
-    add('warning', 'captions-missing', '語りがありますが字幕がありません。');
+  if (scene.narration && !captions.length) {
+    add('error', 'captions-missing', '語りがある場面には字幕が必要です。字幕を追加してください。');
+  } else if (scene.narration?.kind === 'tts' && captions.every((caption) => charCount(caption.text))
+    && visibleText(captions.map((caption) => caption.text).join('')) !== visibleText(scene.narration.text)) {
+    add('warning', 'captions-narration-mismatch', '字幕と合成音声の文が異なります。内容が合っているか確認してください。');
   }
 }
 
 function lintCaptions(captions: readonly Caption[], duration: number, add: Add) {
-  const valid: Caption[] = [];
+  let previous: Caption | undefined;
   for (const caption of captions) {
     const extra = { captionId: caption.id };
     const length = caption.endUs - caption.startUs;
+    const characters = charCount(caption.text);
+    if (!characters) add('error', 'caption-empty', '字幕「' + caption.id + '」に表示する文を入力してください。', extra);
     if (caption.startUs >= caption.endUs) {
       add('error', 'caption-invalid-range', '字幕「' + caption.id + '」の開始が終了より前になっていません。', extra);
     } else {
-      valid.push(caption);
+      if (previous && caption.startUs < previous.endUs) {
+        add('error', 'caption-overlap', '字幕「' + caption.id + '」が字幕「' + previous.id + '」と時間が重なっています。', extra);
+      }
+      if (!previous || caption.endUs > previous.endUs) previous = caption;
       if (caption.endUs > duration) add('error', 'caption-out-of-range', '字幕「' + caption.id + '」が場面の尺を超えています。', extra);
-      const rate = charCount(caption.text) / (length / 1_000_000);
+      const rate = characters / (length / 1_000_000);
       if (rate > captionRateError) {
         add('error', 'caption-too-fast', '字幕「' + caption.id + '」が速すぎます（毎秒' + rate.toFixed(1) + '文字、上限' + captionRateError + '文字）。', extra);
       } else if (rate > captionRateWarning) {
@@ -112,13 +122,5 @@ function lintCaptions(captions: readonly Caption[], duration: number, add: Add) 
     if (captionLines(caption.text) > captionMaxLines) {
       add('error', 'caption-too-long', '字幕「' + caption.id + '」が' + captionMaxLines + '行×' + captionLineChars + '字に収まりません。', extra);
     }
-  }
-  const sorted = [...valid].sort((a, b) => a.startUs - b.startUs || a.endUs - b.endUs);
-  let previous: Caption | undefined;
-  for (const caption of sorted) {
-    if (previous && caption.startUs < previous.endUs) {
-      add('error', 'caption-overlap', '字幕「' + caption.id + '」が字幕「' + previous.id + '」と時間が重なっています。', { captionId: caption.id });
-    }
-    if (!previous || caption.endUs > previous.endUs) previous = caption;
   }
 }

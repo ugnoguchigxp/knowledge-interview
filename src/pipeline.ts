@@ -13,7 +13,7 @@ import { generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowle
 import { conditionQuestions, parameterQuestions, runQuestions } from './learning.js';
 import { Redactor } from './redact.js';
 import { analyzeScreen, type OcrLine } from './steps.js';
-import { Store, type Asset, type ClaimedJob, type StoredEvidence } from './store.js';
+import type { Asset, ClaimedJob, Store, StoredEvidence } from './store.js';
 import { llmChooser, verifyScenario } from './verify.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 import type { SecretPolicy } from '../runtime/ki-runtime.js';

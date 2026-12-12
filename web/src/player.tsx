@@ -131,9 +131,12 @@ export const Player = forwardRef<PlayerControl, PlayerProps>(function Player({ a
     {!mediaUrl ? <p className="player-empty">
       {viewer ? '承認済みの画像・クリップは知識の根拠から再生できます。' : '閲覧用メディアを準備しています。'}
     </p> : <>
-      {asset.info.video ? <video key={mediaUrl} ref={(element) => { media.current = element; }} src={mediaUrl}
+      {asset.info.video
+        // biome-ignore lint/a11y/useMediaCaption: 取り込み済みの録画・録音で字幕ファイルは存在しない（文字起こしは同じ画面に表示する）
+        ? <video key={mediaUrl} ref={(element) => { media.current = element; }} src={mediaUrl}
         aria-label="閲覧用動画" className="review-video" controls playsInline preload="metadata"
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onError={() => setMediaError(true)} />
+        // biome-ignore lint/a11y/useMediaCaption: 取り込み済みの録画・録音で字幕ファイルは存在しない（文字起こしは同じ画面に表示する）
         : <div className="audio-preview"><audio key={mediaUrl} ref={(element) => { media.current = element; }} src={mediaUrl}
           aria-label="閲覧用音声" controls preload="metadata" onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)} onError={() => setMediaError(true)}
@@ -149,15 +152,15 @@ export const Player = forwardRef<PlayerControl, PlayerProps>(function Player({ a
       <input className="seek" aria-label="原本の再生位置を変更" type="range" min={0} max={max} step={1}
         value={time} aria-valuetext={clock(time, true)} onChange={(event) => seek(Number(event.target.value))} />
       <div className="tools player-tools">
-        <button onClick={toggle}>{playing ? '一時停止' : '再生'}</button>
+        <button type="button" onClick={toggle}>{playing ? '一時停止' : '再生'}</button>
         {asset.info.video && <>
-          <button disabled={stepping} onClick={() => step('previous')}>前のコマ</button>
-          <button disabled={stepping} onClick={() => step('next')}>次のコマ</button>
+          <button type="button" disabled={stepping} onClick={() => step('previous')}>前のコマ</button>
+          <button type="button" disabled={stepping} onClick={() => step('next')}>次のコマ</button>
         </>}
         <label className="inline-label">速度<select value={rate} onChange={(event) => changeRate(Number(event.target.value))}>
           {[0.5, 0.75, 1, 1.25, 1.5, 2].map((speed) => <option value={speed} key={speed}>{speed}×</option>)}
         </select></label>
-        {loop && <button onClick={() => { loopRange.current = null; setLoop(false); }}>ループを解除</button>}
+        {loop && <button type="button" onClick={() => { loopRange.current = null; setLoop(false); }}>ループを解除</button>}
       </div>
       <details className="source"><summary>原本情報</summary>
         <dl><dt>素材ID</dt><dd>{asset.id}</dd><dt>SHA-256</dt><dd>{asset.sha256}</dd>

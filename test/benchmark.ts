@@ -86,7 +86,7 @@ try {
   const transcript = store.transcript(id, asset.transcriptId);
   const spoken = transcript?.segments.map((segment) => segment.text).join('') || '';
   const expected = values.reference || (minutes || positionals.length ? undefined : utterance);
-  let imageComparison;
+  let imageComparison: Record<string, unknown> | undefined;
   if (values.visual && !minutes && !positionals.length) {
     const info = await inspectMedia(config, media);
     const frames = await sampleFrames(config, media, info);
@@ -111,7 +111,7 @@ try {
       width: input.info.video?.width, height: input.info.video?.height },
     platform: process.platform + '/' + process.arch, node: process.version, cpuCount: availableParallelism(),
     memoryBytes: totalmem(), ffmpeg: info.stdout.toString().split('\n')[0], mode,
-    providers: { asr: transcript?.provider, temporal: mode !== 'Fast' && !!config.python ? config.temporalModel : null },
+    providers: { asr: transcript?.provider, temporal: mode !== 'Fast' && config.python ? config.temporalModel : null },
     ingestMs, workerMs, exportMs, totalProcessingMs: workerMs + exportMs, stageMs,
     diskBytes: await directorySize(config.dataDir), nodePeakRssKiB: process.resourceUsage().maxRSS,
     counts: { segments: transcript?.segments.length || 0, groups: asset.groups.length,

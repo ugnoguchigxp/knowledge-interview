@@ -380,6 +380,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
      * 見つかれば読み替えた旨を返す（読み取り誤りの可能性。採否は人が決める）。
      */
     const nearText = async (want: string): Promise<string | null> => {
+      // biome-ignore lint/performance/useDomNodeTextContent: Playwright の Locator.innerText()（描画されたテキストの取得）であり、DOM の innerText ではない。
       const lines = [...new Set((await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')).split('\n')
         .map((line) => line.trim()).filter((line) => line && line.length <= 200))];
       // 先頭や末尾の数文字を読み違えたもの（「血います（…）」と「…が参加しています（…）」）は、共通部分の長さで拾う
@@ -429,6 +430,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
         case 'text': {
           const want = squash(textOf(expectation.text));
           const holder = expectation.target ? need().first() : page.locator('body');
+          // biome-ignore lint/performance/useDomNodeTextContent: Playwright の Locator.innerText()（描画されたテキストの取得）であり、DOM の innerText ではない。
           const ok = await poll(async () => squash(await holder.innerText({ timeout: 1000 })).includes(want), waitMs);
           if (!ok) throw new Error('期待を満たしません: ' + (label ? '「' + label + '」に' : '画面に') + '「' + want + '」を含むこと');
         }
@@ -462,7 +464,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
         if (await locatorFor(page, target).count() !== 1) return null;
         return target;
       } finally {
-        await page.evaluate((marker) => document.querySelectorAll('[' + marker + ']').forEach((el) => el.removeAttribute(marker)), marker).catch(() => undefined);
+        await page.evaluate((marker) => { document.querySelectorAll('[' + marker + ']').forEach((el) => { el.removeAttribute(marker); }); }, marker).catch(() => undefined);
       }
     };
 

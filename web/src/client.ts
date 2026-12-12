@@ -58,6 +58,7 @@ export function send<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: 
 
 export function useRemote<T>(url: string | null, version: string | number = 0) {
   const [result, setResult] = useState<{ url: string; value?: T; error?: string }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: version は本体で参照しないが、値が変わったときに再取得するための意図的な依存
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();

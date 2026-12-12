@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -26,7 +26,7 @@ import { registerPresentationRoutes } from './presentation/api.js';
 import { assetCacheDir } from './presentation/assets.js';
 import { enqueueVerify } from './pipeline.js';
 import { detectRoi } from './screen.js';
-import { Store, type Asset, type SearchHit, type StoredEvidence, type Term } from './store.js';
+import type { Asset, SearchHit, Store, StoredEvidence, Term } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 
 const strict = { additionalProperties: false };
@@ -127,20 +127,34 @@ async function serveMedia(request: FastifyRequest, reply: FastifyReply, path: st
 
 export function createApi(config: Config, store: Store, webRoot = resolve('web/dist'), vault: Vault = openVault(config)) {
   const app = Fastify({ logger: false, trustProxy: false, bodyLimit: 4 * 1024 ** 2, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
-  const sessions = new Map<string, { actor: string; expires: number }>();
+  const sessionLifetimeMs = 12 * 60 * 60_000;
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  const digests = Array.from(config.tokens, ([token, name]) => ({ hash: digest(token), name }));
+  /** 設定済みの全アクセス鍵とSHA-256の定数時間比較をする。どれに一致したかで所要時間が変わらないよう、全件を走査する。 */
+  function actorOfToken(candidate: string | undefined): string | null {
+    if (!candidate) return null;
+    const hash = digest(candidate);
+    let found: string | null = null;
+    for (const entry of digests) if (timingSafeEqual(hash, entry.hash) && found === null) found = entry.name;
+    return found;
+  }
+  /** セッションIDはCookie値のSHA-256。生の値はDBに置かない。 */
+  const sessionId = (cookie: string) => digest(cookie).toString('hex');
   function tokenOf(req: FastifyRequest) {
     return req.headers.cookie?.split(';').map((part) => part.trim()).find((part) => part.startsWith('ki_session='))?.slice(11);
   }
   function actor(req: FastifyRequest): string {
     if (!config.tokens.size) return 'local';
-    const key = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
-    const direct = key && config.tokens.get(key);
+    const direct = actorOfToken(req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]);
     if (direct) return direct;
     const token = tokenOf(req);
-    const session = token ? sessions.get(token) : undefined;
-    if (session && session.expires > Date.now()) return session.actor;
-    if (token) sessions.delete(token);
+    const session = token ? store.sessionActor(sessionId(token), Date.now()) : null;
+    if (session) return session;
     throw new Problem(401, 'ログインしてください。');
+  }
+  function sessionCookie(req: FastifyRequest, value: string, maxAge: number) {
+    return 'ki_session=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge
+      + (req.protocol === 'https' || config.secureCookie ? '; Secure' : '');
   }
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff')
@@ -177,20 +191,19 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   app.post<{ Body: { token: string } }>('/api/session', { schema: { body: Type.Object({
     token: Type.String({ minLength: 24, maxLength: 512 }),
   }, strict) } }, async (req, reply) => {
-    const name = config.tokens.get(req.body.token);
+    const name = actorOfToken(req.body.token);
     if (!name) throw new Problem(401, 'アクセス鍵を確認してください。');
     const time = Date.now();
-    for (const [id, session] of sessions) if (session.expires <= time) sessions.delete(id);
+    store.pruneSessions(time);
     const token = randomBytes(32).toString('base64url');
-    sessions.set(token, { actor: name, expires: time + 12 * 60 * 60_000 });
-    reply.header('Set-Cookie', 'ki_session=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200'
-      + (req.protocol === 'https' ? '; Secure' : ''));
+    store.saveSession(sessionId(token), name, time + sessionLifetimeMs);
+    reply.header('Set-Cookie', sessionCookie(req, token, sessionLifetimeMs / 1000));
     return { actor: name };
   });
   app.delete('/api/session', async (req, reply) => {
     const token = tokenOf(req);
-    if (token) sessions.delete(token);
-    reply.header('Set-Cookie', 'ki_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+    if (token) store.deleteSession(sessionId(token));
+    reply.header('Set-Cookie', sessionCookie(req, '', 0));
     return { ok: true };
   });
   const generation = !!(config.llmUrl && config.llmModel || config.knowledgeModel && (config.knowledgeMlx ? config.mlxPython : config.python));
@@ -519,7 +532,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   app.put<{ Params: { asset: string }; Body: DocumentLayout }>('/api/assets/:asset/layout', {
     schema: { body: Type.Object({ title: Type.String({ maxLength: 200 }), introduction: Type.String({ maxLength: 3000 }),
       order: Type.Array(stringId, { maxItems: 3000, uniqueItems: true }) }, strict) },
-  }, async (req) => (store.saveLayout(req.params.asset, actor(req), req.body), { ok: true }));
+  }, async (req) => {
+    store.saveLayout(req.params.asset, actor(req), req.body);
+    return { ok: true };
+  });
 
   app.get<{ Params: { project: string } }>('/api/projects/:project/terms', async (req) => {
     store.access(req.params.project, actor(req), 'editor');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -149,6 +149,7 @@ test('project files: config, env example, README, package and slug', () => {
 const payloads = [
   '"); globalThis.__pwned = 1; ("',
   "'); globalThis.__pwned = 1; ('",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: 生成コードへの注入を試す入力として、意図的に ${} を含める。
   '`${globalThis.__pwned = 1}`',
   '*/ globalThis.__pwned = 1; /*',
   '\nglobalThis.__pwned = 1;\n',
@@ -160,7 +161,7 @@ const payloads = [
 /** 生成したspecを、記録用のスタブで実行する。注入された文は __pwned を立てる。 */
 async function execute(spec: string) {
   const calls: string[] = [];
-  const recorder = (path: string): unknown => new Proxy(function () {}, {
+  const recorder = (path: string): unknown => new Proxy(() => {}, {
     get: (_t, key) => (key === 'then' ? undefined : recorder(path + '.' + String(key))),
     apply: (_t, _this, args: unknown[]) => { calls.push(path + '(' + args.filter((a) => typeof a === 'string').join('\u0000') + ')'); return recorder(path + '()'); },
   });
@@ -175,7 +176,7 @@ async function execute(spec: string) {
     param: (name: string) => 'value-of-' + name,
   };
   const source = spec.replace(/^import .*$/gm, '');
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (...args: string[]) => (...values: unknown[]) => Promise<void>;
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...values: unknown[]) => Promise<void>;
   const compiled = new AsyncFunction('test', 'expect', 'askHuman', 'confirmDestructive', 'fillSecret', 'guardOrigins', 'param', source);
   const expectStub = () => recorder('expect');
   await compiled(testFn, expectStub, runtime.askHuman, runtime.confirmDestructive, runtime.fillSecret, runtime.guardOrigins, runtime.param);

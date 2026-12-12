@@ -21,7 +21,7 @@ export function SecretsSettings({ id, role, run }: { id: string; role: Role; run
   return <section className="panel secrets-panel" aria-labelledby="secrets-heading">
     <div className="panel-heading"><div><h2 id="secrets-heading">秘密情報</h2>
       <p className="muted">パスワードなどは名前だけを手順に残し、値は保管庫にだけ書き込みます。登録した値は画面にも出力にも表示されません。</p></div>
-      {owner && editing !== 'new' && <button className="primary" onClick={() => setEditing('new')}>秘密情報を追加</button>}</div>
+      {owner && editing !== 'new' && <button type="button" className="primary" onClick={() => setEditing('new')}>秘密情報を追加</button>}</div>
     {list?.error && <p role="alert">{list.error}</p>}
     {!list && <p role="status">秘密情報を読み込んでいます…</p>}
     {owner && editing === 'new' && <PolicyForm key="new" projectId={id} initial={emptyPolicy} isNew run={run}
@@ -71,11 +71,11 @@ function SecretActions({ info, projectId, run, onEdit, onChanged, onValue }: {
       <label>{info.name} の値（書き込み専用）
         <input type="password" autoComplete="new-password" value={value} minLength={4} maxLength={4096} required
           onChange={(event) => setValue(event.target.value)} placeholder={info.setAt ? '再設定する値を入力' : '値を入力'} /></label>
-      <button className="primary" disabled={busy || value.length < 4} aria-label={info.name + ' の値を保存'}>値を保存</button>
+      <button type="submit" className="primary" disabled={busy || value.length < 4} aria-label={info.name + ' の値を保存'}>値を保存</button>
     </form>
     <div className="tools">
-      <button onClick={onEdit} aria-label={info.name + ' の方針を編集'}>方針を編集</button>
-      {!deleting && <button className="danger" onClick={() => setDeleting(true)} aria-label={info.name + ' を削除'}>削除</button>}
+      <button type="button" onClick={onEdit} aria-label={info.name + ' の方針を編集'}>方針を編集</button>
+      {!deleting && <button type="button" className="danger" onClick={() => setDeleting(true)} aria-label={info.name + ' を削除'}>削除</button>}
     </div>
     {deleting && <form className="search-form" onSubmit={(event) => {
       event.preventDefault();
@@ -85,7 +85,7 @@ function SecretActions({ info, projectId, run, onEdit, onChanged, onValue }: {
     }}>
       <label>削除する秘密情報の名前を入力<input value={typed} onChange={(event) => setTyped(event.target.value)}
         placeholder={info.name} autoComplete="off" /><small>保管庫の値も削除されます。手順から参照している場合は再設定が必要です。</small></label>
-      <button className="danger" disabled={typed !== info.name || busy}>完全に削除</button>
+      <button type="submit" className="danger" disabled={typed !== info.name || busy}>完全に削除</button>
       <button type="button" onClick={() => { setDeleting(false); setTyped(''); }}>やめる</button>
     </form>}
   </div>;
@@ -123,7 +123,7 @@ function PolicyForm({ projectId, initial, isNew, run, onSaved, onCancel }: {
       {badOrigin && <small role="alert" className="error-text">接続先は https://ホスト名 の形式にしてください: {badOrigin}</small>}</label>
     <label className="check"><input type="checkbox" checked={policy.passwordOnly}
       onChange={(event) => setPolicy({ ...policy, passwordOnly: event.target.checked })} />パスワード入力欄にだけ入力する</label>
-    <div className="tools"><button className="primary" disabled={!valid || busy}>方針を保存</button>
+    <div className="tools"><button type="submit" className="primary" disabled={!valid || busy}>方針を保存</button>
       <button type="button" onClick={onCancel}>キャンセル</button></div>
   </form>;
 }
@@ -155,7 +155,7 @@ function VerifyOrigins({ id, owner, run }: { id: string; owner: boolean; run: Ru
       <label>接続先（1行に1件）<textarea rows={3} value={shown} placeholder="https://staging.example.com"
         onChange={(event) => setText(event.target.value)} aria-invalid={!!badOrigin} />
         {badOrigin && <small role="alert" className="error-text">接続先は https://ホスト名 の形式にしてください: {badOrigin}</small>}</label>
-      <button className="primary" disabled={text === undefined || !!badOrigin}>接続先を保存</button>
+      <button type="submit" className="primary" disabled={text === undefined || !!badOrigin}>接続先を保存</button>
     </form>}
   </div>;
 }

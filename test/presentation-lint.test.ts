@@ -105,10 +105,28 @@ test('glossary-too-many は6件以上をエラーにする', () => {
 test('narration-too-long は tts の推定時間が場面の尺を超えるとエラー。original は対象外', () => {
   const tts = (chars: number) => ({ kind: 'tts' as const, text: 'あ'.repeat(chars), origin: 'edited' as const });
   const base = { durationUs: 5_000_000, captions: [caption('k', 'ああ', 0, 2_000_000)] };
-  assert.deepEqual(codes(lint(scene({ ...base, narration: tts(30) }))), []);
-  assert.deepEqual(codes(lint(scene({ ...base, narration: tts(31) }))), ['error:narration-too-long']);
+  assert.deepEqual(codes(lint(scene({ ...base, narration: tts(30) }))), ['warning:captions-narration-mismatch']);
+  assert.deepEqual(codes(lint(scene({ ...base, narration: tts(31) }))), ['error:narration-too-long', 'warning:captions-narration-mismatch']);
   assert.deepEqual(codes(lint(scene({ ...base, narration: { kind: 'original', assetId: 'a', segmentIds: ['g'] } }))), []);
-  assert.deepEqual(codes(lint(scene({ durationUs: 3_000_000, narration: tts(5) }))), ['warning:captions-missing']);
+});
+
+test('語りがある場面は原音・合成音声ともに字幕が必須。空白だけの字幕は無効', () => {
+  const narration = { kind: 'tts' as const, text: '確認します。', origin: 'edited' as const };
+  assert.deepEqual(codes(lint(scene())), []);
+  assert.deepEqual(codes(lint(scene({ narration }))), ['error:captions-missing']);
+  assert.deepEqual(codes(lint(scene({ narration: { kind: 'original', assetId: 'a', segmentIds: ['g'] } }))), ['error:captions-missing']);
+  const empty = lint(scene({ narration, captions: [caption('k', '　 \n\t\u200b', 0, 2_000_000)] }));
+  assert.deepEqual(codes(empty), ['error:caption-empty']);
+  assert.equal(empty[0]!.captionId, 'k');
+});
+
+test('合成音声と字幕は表示順に照合し、空白・改行・字幕の区切りだけの違いは無視する', () => {
+  const narration = { kind: 'tts' as const, text: '番号を確認。 記録します。', origin: 'edited' as const };
+  const captions = [caption('b', '記録します。', 3_000_000, 6_000_000), caption('a', '番号を\n確認。', 0, 3_000_000)];
+  assert.deepEqual(lint(scene({ narration, captions })), []);
+  assert.equal(captions[0]!.id, 'b');
+  captions[0]!.text = '削除します。';
+  assert.deepEqual(codes(lint(scene({ narration, captions }))), ['warning:captions-narration-mismatch']);
 });
 
 test('slide / title の詰め込みは警告', () => {

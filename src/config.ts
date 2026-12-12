@@ -77,6 +77,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     /** 秘密情報の保管庫。keyring=OSの資格情報ストア、file=暗号化ファイル、env=KI_SECRET_<NAME>のみ、memory=試験用 */
     vault: vault as 'keyring' | 'file' | 'env' | 'memory',
     vaultKey: env.KI_VAULT_KEY,
+    /** TLS終端のプロキシの背後で動かすとき、セッションCookieに常に Secure を付ける（KI_SECURE_COOKIE=1）。 */
+    secureCookie: env.KI_SECURE_COOKIE === '1' || env.KI_SECURE_COOKIE === 'true',
     ffmpeg: env.KI_FFMPEG || 'ffmpeg',
     ffprobe: env.KI_FFPROBE || 'ffprobe',
     chromium: env.KI_CHROMIUM || (process.platform === 'darwin'

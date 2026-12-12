@@ -124,6 +124,65 @@ test('setNarration は語りを置き換える', () => {
   assert.throws(() => run([{ op: 'setNarration', sceneId: 'none', narration: null }]), problem(404));
 });
 
+const speak = (text: string): PresentationOp => ({
+  op: 'setNarration', sceneId: 's1', narration: { kind: 'tts', text, origin: 'edited' },
+});
+const first = (body: PresentationBody) => body.chapters[0]!.scenes[0]!;
+
+test('合成音声の文と尺を変えると自動字幕も同じ版で更新する。語りを外しても字幕は残す', () => {
+  const original = run([speak('確認。')]);
+  assert.deepEqual(first(original).captions, [{ id: 'cap-s1-1', text: '確認。', startUs: 0, endUs: 4_000_000 }]);
+  const edited = run([speak('記入。保存。'), { op: 'patchScene', sceneId: 's1', patch: { durationUs: 5_000_000 } }], original);
+  assert.deepEqual(first(edited).captions, [
+    { id: 'cap-s1-1', text: '記入。', startUs: 0, endUs: 2_500_000 },
+    { id: 'cap-s1-2', text: '保存。', startUs: 2_500_000, endUs: 5_000_000 },
+  ]);
+  assert.equal(first(original).captions[0]!.text, '確認。');
+  const silent = run([{ op: 'setNarration', sceneId: 's1', narration: null }], edited);
+  assert.deepEqual(first(silent).captions, first(edited).captions);
+  assert.throws(() => run([{ op: 'syncCaptions', sceneId: 's1' }], silent), problem(400));
+});
+
+test('文・時刻・IDの手直しと明示した字幕は優先する。syncCaptions でのみ上書きする', () => {
+  const original = run([speak('確認。')]);
+  for (const patch of [{ text: '要約' }, { startUs: 500_000 }, { id: 'custom' }]) {
+    const manual = [{ ...first(original).captions[0]!, ...patch }];
+    const edited = run([
+      { op: 'patchScene', sceneId: 's1', patch: { captions: manual } },
+      speak('新しい文。'),
+    ], original);
+    assert.deepEqual(first(edited).captions, manual);
+    const synced = run([{ op: 'syncCaptions', sceneId: 's1' }], edited);
+    assert.deepEqual(first(synced).captions, [{ id: 'cap-s1-1', text: '新しい文。', startUs: 0, endUs: 4_000_000 }]);
+    assert.deepEqual(first(edited).captions, manual);
+  }
+  const narration = { kind: 'tts' as const, text: '候補。', origin: 'model' as const };
+  const next = run([{ op: 'patchScene', sceneId: 's1', patch: { narration } }], original);
+  assert.equal(first(next).captions[0]!.text, '候補。');
+  const override = run([{ op: 'patchScene', sceneId: 's1', patch: { narration, captions: [] } }], original);
+  assert.deepEqual(first(override).captions, []);
+});
+
+test('原音の要約は保持する。原音の発話や空白だけの合成音声から再生成しない', () => {
+  const body = run([speak('要約。')]);
+  const voice = run([{ op: 'setNarration', sceneId: 's1', narration: { kind: 'original', assetId: 'a', segmentIds: ['g'] } }], body);
+  assert.deepEqual(first(voice).captions, first(body).captions);
+  assert.throws(() => run([{ op: 'syncCaptions', sceneId: 's1' }], voice), problem(400));
+  assert.throws(() => run([speak('  ')], body), problem(400));
+  assert.deepEqual(first(run([speak('別の文。')], voice)).captions, first(body).captions);
+});
+
+test('最長の場面IDと多数の短文でも、生成した字幕を保存できる', () => {
+  const body = sample();
+  const sceneId = 'a'.repeat(100);
+  first(body).id = sceneId;
+  const text = '次。'.repeat(45) + 'あ'.repeat(90);
+  const next = run([{ op: 'setNarration', sceneId, narration: { kind: 'tts', text, origin: 'edited' } }], body);
+  validatePresentation(next);
+  assert.equal(first(next).captions.map((c) => c.text).join(''), text);
+  assert.ok(first(next).captions.every((c) => [...c.text].length <= 48));
+});
+
 test('途中の操作が失敗すれば例外になる（入力は変わらない）', () => {
   const base = sample();
   const snapshot = structuredClone(base);

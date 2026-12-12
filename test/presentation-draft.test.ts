@@ -135,6 +135,8 @@ test('字幕が40枚を超える極端な記述でもスキーマに収まる', 
   const body = draftPresentation(input({ items: [knowledge('item1', { claims: [{ text, source: '推定', segmentIds: [], evidenceIds: [] }] })] }));
   const scene = body.chapters[0]!.scenes[1]!;
   assert.equal(scene.captions.length, 40);
+  assert.equal(scene.captions.map((caption) => caption.text).join(''), text, '40枚にまとめても末尾を失わない');
+  assert.ok(scene.captions.every((caption) => [...caption.text].length <= 48));
   assert.equal(scene.durationUs, 60_000_000);
   assert.doesNotThrow(() => validatePresentation(body));
 });

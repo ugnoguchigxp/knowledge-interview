@@ -89,14 +89,14 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
   }
 
   return <section className="panel knowledge-panel">
-    <div className="panel-heading"><h2>知識レビュー</h2>{editable && !edit && <button className="primary" onClick={create}>＋ 知識を追加</button>}</div>
+    <div className="panel-heading"><h2>知識レビュー</h2>{editable && !edit && <button type="button" className="primary" onClick={create}>＋ 知識を追加</button>}</div>
     {!edit && detail.items.length > 0 && <div className="knowledge-index">
       <label>絞り込み<select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)}>
         <option value="all">すべて</option><option value="pending">要確認</option>
         <option value="safety">安全・注意・設定値</option><option value="questions">追加質問あり</option>
       </select></label>
       <div className="knowledge-list">
-        {visible.map((value) => <button className={value.id === item?.id ? 'chosen' : ''} aria-pressed={value.id === item?.id}
+        {visible.map((value) => <button type="button" className={value.id === item?.id ? 'chosen' : ''} aria-pressed={value.id === item?.id}
           key={value.id} onClick={() => { setSelected(value.id); setConfirm(false); }}>
           <span>{value.draft.body.title}</span><small>{value.draft.body.kind} · {statusLabel[value.status]}</small>
         </button>)}
@@ -128,7 +128,9 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
             .map((claim) => ({ ...claim, segmentIds: claim.segmentIds.filter((id) => ids.has(id)) })) } });
         }}>採用版に切り替える</button>
       </div>}
-      {edit.body.claims.map((claim, i) => <ClaimEditor key={i} claim={claim} segments={track?.segments || []}
+      {edit.body.claims.map((claim, i) =>
+        // biome-ignore lint/suspicious/noArrayIndexKey: 記述（claim）は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
+        <ClaimEditor key={i} claim={claim} segments={track?.segments || []}
         evidence={detail.evidence} seek={seek} onChange={(next) => changeBody({ ...edit.body,
           claims: edit.body.claims.map((old, position) => position === i ? next : old),
         })} remove={edit.body.claims.length > 1 ? () => changeBody({ ...edit.body,
@@ -139,37 +141,41 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
       <label>追加質問<textarea rows={3} value={edit.body.questions.join('\n')} placeholder="確認したいことを1行に1件"
         onChange={(event) => changeBody({ ...edit.body, questions: event.target.value.split('\n') })} /></label>
       <RelatedPicker value={edit.body.related} own={edit.id} onChange={(related) => changeBody({ ...edit.body, related })} run={run} />
-      <div className="tools"><button className="primary" disabled={busy || conflict}>知識を保存</button>
+      <div className="tools"><button type="submit" className="primary" disabled={busy || conflict}>知識を保存</button>
         <button type="button" onClick={() => setEdit(undefined)}>編集を終了</button></div>
     </form>}
     {!edit && item && <article className="knowledge-body">
       <div className="panel-heading"><div><h3>{item.draft.body.title}</h3>
         <div className="tools"><span className={'badge ' + (item.status === 'approved' ? 'good' : 'warn')}>{statusLabel[item.status]}</span>
           <span className="muted">{item.draft.body.kind}{item.origin === 'generated' ? ' · 解析候補' : ''}</span></div></div>
-        {editable && <button onClick={() => setEdit({ id: item.id, base: item.draftId, transcriptId: item.draft.transcriptId,
+        {editable && <button type="button" onClick={() => setEdit({ id: item.id, base: item.draftId, transcriptId: item.draft.transcriptId,
           body: item.draft.body })}>知識を編集</button>}</div>
       {item.draft.body.conditions && <p><strong>適用条件</strong> {item.draft.body.conditions}</p>}
-      {item.draft.body.claims.map((claim, i) => <div className="claim-view" key={i}>
+      {item.draft.body.claims.map((claim, i) =>
+        // biome-ignore lint/suspicious/noArrayIndexKey: 記述（claim）は ID を持たない読み取り専用の配列で並べ替えない
+        <div className="claim-view" key={i}>
         <span className="badge">{claim.source}</span><p>{claim.text}</p>
         {claim.segmentIds.map((id) => {
           const segment = track?.segments.find((value) => value.id === id);
-          return segment && <blockquote key={id}><button className="time-link" onClick={() => seek(segment.startUs)}>{clock(segment.startUs, true)}</button>
+          return segment && <blockquote key={id}><button type="button" className="time-link" onClick={() => seek(segment.startUs)}>{clock(segment.startUs, true)}</button>
             {segment.text}</blockquote>;
         })}
         <div className="claim-media">{claim.evidenceIds.map((id) => {
           const evidence = detail.evidence.find((entry) => entry.id === id);
           return evidence && <figure key={id}><EvidenceMedia entry={evidence} />
-            <figcaption><button className="time-link" onClick={() => seek(evidence.startUs)}>{clock(evidence.startUs, true)}</button> {evidence.reason}</figcaption></figure>;
+            <figcaption><button type="button" className="time-link" onClick={() => seek(evidence.startUs)}>{clock(evidence.startUs, true)}</button> {evidence.reason}</figcaption></figure>;
         })}</div>
       </div>)}
       {item.draft.body.questions.length > 0 && <div className="questions"><h4>確認待ちの質問</h4>
-        <ul>{item.draft.body.questions.map((question, i) => <li key={i}>{question}</li>)}</ul></div>}
+        <ul>{item.draft.body.questions.map((question, i) =>
+          // biome-ignore lint/suspicious/noArrayIndexKey: 質問は文字列のみで ID を持たず、読み取り専用で並べ替えない
+          <li key={i}>{question}</li>)}</ul></div>}
       {item.draft.body.related.length > 0 && <ul className="related-links">{item.draft.body.related.map((id) => <RelatedLink id={id} key={id} />)}</ul>}
       {editable && <><History id={item.id} revision={item.draftId} /><Suggestions id={item.id} run={run} /></>}
       {canReview(detail.role) && item.status !== 'approved' && <div className="approval">
         <label className="check"><input type="checkbox" checked={confirm} onChange={(event) => setConfirm(event.target.checked)} />
           記述ごとの内容と根拠を原本で確認しました。</label>
-        <button className="primary" disabled={!confirm || busy} onClick={() => approve(item)}>この版を承認</button>
+        <button type="button" className="primary" disabled={!confirm || busy} onClick={() => approve(item)}>この版を承認</button>
       </div>}
     </article>}
   </section>;
@@ -215,7 +221,9 @@ function ClaimEditor({ claim, segments, evidence, seek, onChange, remove }: {
 
 function BodyText({ body }: { body: KnowledgeBody }) {
   return <><p>{body.kind} · {body.title}</p><p>{body.conditions}</p>
-    <ul>{body.claims.map((claim, i) => <li key={i}>{claim.text}（{claim.source}、根拠 {claim.segmentIds.length + claim.evidenceIds.length} 件）</li>)}</ul>
+    <ul>{body.claims.map((claim, i) =>
+      // biome-ignore lint/suspicious/noArrayIndexKey: 記述（claim）は ID を持たない読み取り専用の配列で並べ替えない
+      <li key={i}>{claim.text}（{claim.source}、根拠 {claim.segmentIds.length + claim.evidenceIds.length} 件）</li>)}</ul>
     {body.questions.length > 0 && <p>{body.questions.join(' / ')}</p>}</>;
 }
 
@@ -258,7 +266,7 @@ function Suggestions({ id, run }: { id: string; run: Run }) {
   const [result, setResult] = useState<(Hit & { reason: string })[]>();
   const [loading, setLoading] = useState(false);
   return <details><summary>類似・矛盾の候補</summary>
-    <button disabled={loading} onClick={() => {
+    <button type="button" disabled={loading} onClick={() => {
       setLoading(true);
       void run(async () => setResult(await request('/api/knowledge/' + id + '/suggestions'))).finally(() => setLoading(false));
     }}>{loading ? '照合中…' : '承認済み知識と照合'}</button>

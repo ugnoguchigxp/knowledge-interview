@@ -84,7 +84,7 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
   const selectedTab = !editable && (tab === 'transcript' || tab === 'speakers' || tab === 'evidence' || tab === 'scenarios') ? 'knowledge'
     : textOnly && tab === 'evidence' ? 'transcript' : textOnly && tab === 'scenarios' ? 'transcript' : tab;
   return <>
-    <div className="breadcrumb"><a href="#">プロジェクト</a><span aria-hidden="true">/</span>
+    <div className="breadcrumb"><a href="#projects">プロジェクト</a><span aria-hidden="true">/</span>
       <a href={'#p/' + asset.projectId}>{project?.name || '素材一覧'}</a></div>
     <div className="workspace-heading">
       <div><h1>{asset.name}</h1><p>{asset.info.video ? '動画' : asset.info.audio ? '音声' : '会議の文字起こし'} · {clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</p></div>
@@ -103,7 +103,7 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
         {editable && <Jobs detail={detail} run={run} refresh={refresh} sync={sync} capabilities={capabilities} />}
         {detail.role === 'owner' && <details className="panel deletion"><summary>素材の削除</summary>
           <p>原本、文字起こし、根拠と知識 {detail.items.length} 件が削除の対象です。出力済みのファイルは配布先で確認してください。</p>
-          <button className="danger" onClick={() => {
+          <button type="button" className="danger" onClick={() => {
             if (!window.confirm(asset.name + ' と、その知識 ' + detail.items.length + ' 件を削除しますか？')) return;
             void run(async () => { await send(endpoint, 'DELETE'); location.hash = 'p/' + asset.projectId; }, '素材を削除しました。');
           }}>素材を削除</button></details>}
@@ -112,7 +112,7 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
         <nav className="tabs" aria-label="素材の確認">
           {(Object.keys(tabLabels) as Tab[]).filter((name) => (editable || name === 'knowledge' || name === 'documents')
             && !(textOnly && (name === 'evidence' || name === 'scenarios')))
-            .map((name) => <button key={name} aria-pressed={selectedTab === name} onClick={() => setTab(name)}>
+            .map((name) => <button type="button" key={name} aria-pressed={selectedTab === name} onClick={() => setTab(name)}>
               {tabLabels[name]}{name === 'knowledge' && <span>{detail.items.length}</span>}</button>)}
         </nav>
         <div hidden={selectedTab !== 'transcript'}>{editable && <TranscriptReview detail={detail} active={active} time={time}
@@ -152,7 +152,7 @@ function Capture({ detail, time, run, refreshed }: {
   const at = Math.min(asset.info.durationUs - 1, time);
   return <section className="panel capture">
     <div className="panel-heading"><h2>根拠の切り出し</h2><span className="mono">{clock(at, true)}</span></div>
-    {asset.info.video && <button className="primary" disabled={!asset.playbackReady || busy} onClick={() => capture('image', at)}>
+    {asset.info.video && <button type="button" className="primary" disabled={!asset.playbackReady || busy} onClick={() => capture('image', at)}>
       現在のコマを保存</button>}
     <details><summary>動画・音声の区間を指定</summary>
       <form className="stack" onSubmit={(event) => {
@@ -171,7 +171,7 @@ function Capture({ detail, time, run, refreshed }: {
           <button type="button" onClick={() => { setStart((at / 1e6).toFixed(3)); }}>現在を開始に指定</button>
           <button type="button" onClick={() => { setEnd((at / 1e6).toFixed(3)); }}>現在を終了に指定</button>
         </div>
-        <button disabled={!asset.playbackReady || busy || Number(end) <= Number(start)}>クリップを保存</button>
+        <button type="submit" disabled={!asset.playbackReady || busy || Number(end) <= Number(start)}>クリップを保存</button>
       </form>
     </details>
   </section>;
@@ -199,8 +199,8 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
       <p role="status">{job.stage} {job.progress}%</p><progress max={100} value={job.progress} />
       {job.error && <p role="alert" className="error-text">{job.error}</p>}
       {job.notices.map((notice) => <p className="muted job-note" key={notice}>{notice}</p>)}
-      {active && <button disabled={job.cancelRequested || saving} onClick={() => update('cancel', job)}>キャンセル</button>}
-      {!active && ['cancelled', 'failed'].includes(job.state) && <button disabled={saving} onClick={() => update('retry', job)}>続きから再試行</button>}
+      {active && <button type="button" disabled={job.cancelRequested || saving} onClick={() => update('cancel', job)}>キャンセル</button>}
+      {!active && ['cancelled', 'failed'].includes(job.state) && <button type="button" disabled={saving} onClick={() => update('retry', job)}>続きから再試行</button>}
     </div>}
     <details><summary>解析をやり直す</summary>
       <form className="stack" onSubmit={(event) => {
@@ -229,7 +229,7 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
           <label>開始（秒）<input type="number" name="start" min="0" step="0.001" required defaultValue="0" /></label>
           <label>終了（秒）<input type="number" name="end" min="0.001" step="0.001" max={detail.asset.info.durationUs / 1e6} required /></label>
         </div>}
-        <button disabled={active || saving}>ジョブを登録</button>
+        <button type="submit" disabled={active || saving}>ジョブを登録</button>
       </form>
     </details>
     {detail.jobs.length > 1 && <details><summary>実行履歴</summary>

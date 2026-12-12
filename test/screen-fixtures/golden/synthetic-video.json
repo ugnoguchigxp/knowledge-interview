@@ -1,0 +1,154 @@
+{
+  "roi": {
+    "x": 80,
+    "y": 40,
+    "width": 1120,
+    "height": 640
+  },
+  "capture": "screen",
+  "cameraCapture": "camera",
+  "size": {
+    "width": 960,
+    "height": 548
+  },
+  "cursorFramesUs": [
+    1250000,
+    1500000,
+    1750000,
+    2000000,
+    2250000,
+    2500000,
+    2750000,
+    3000000
+  ],
+  "scrollFrames": [
+    {
+      "timeUs": 9000000,
+      "scroll": -103
+    }
+  ],
+  "states": [
+    {
+      "startUs": 0,
+      "endUs": 4000000,
+      "firstUs": 0,
+      "lastUs": 3750000
+    },
+    {
+      "startUs": 4000000,
+      "endUs": 6000000,
+      "firstUs": 4000000,
+      "lastUs": 5750000
+    },
+    {
+      "startUs": 6000000,
+      "endUs": 6500000,
+      "firstUs": 6000000,
+      "lastUs": 6250000
+    },
+    {
+      "startUs": 6500000,
+      "endUs": 7000000,
+      "firstUs": 6500000,
+      "lastUs": 6750000
+    },
+    {
+      "startUs": 7250000,
+      "endUs": 7750000,
+      "firstUs": 7250000,
+      "lastUs": 7500000
+    },
+    {
+      "startUs": 7750000,
+      "endUs": 9000000,
+      "firstUs": 7750000,
+      "lastUs": 8750000
+    },
+    {
+      "startUs": 9000000,
+      "endUs": 11750000,
+      "firstUs": 9000000,
+      "lastUs": 11750000
+    }
+  ],
+  "transitions": [
+    {
+      "startUs": 4000000,
+      "endUs": 4000000,
+      "beforeUs": 3750000,
+      "afterUs": 4000000,
+      "changed": [
+        {
+          "x": 96,
+          "y": 64,
+          "width": 144,
+          "height": 48
+        },
+        {
+          "x": 352,
+          "y": 80,
+          "width": 448,
+          "height": 240
+        }
+      ],
+      "clickAt": {
+        "x": 155,
+        "y": 85
+      },
+      "typing": false,
+      "scroll": false
+    },
+    {
+      "startUs": 6000000,
+      "endUs": 7750000,
+      "beforeUs": 5750000,
+      "afterUs": 7750000,
+      "changed": [
+        {
+          "x": 112,
+          "y": 400,
+          "width": 80,
+          "height": 32
+        }
+      ],
+      "clickAt": null,
+      "typing": true,
+      "scroll": false
+    },
+    {
+      "startUs": 9000000,
+      "endUs": 9000000,
+      "beforeUs": 8750000,
+      "afterUs": 9000000,
+      "changed": [
+        {
+          "x": 816,
+          "y": 16,
+          "width": 128,
+          "height": 80
+        },
+        {
+          "x": 816,
+          "y": 128,
+          "width": 128,
+          "height": 176
+        },
+        {
+          "x": 816,
+          "y": 320,
+          "width": 112,
+          "height": 32
+        },
+        {
+          "x": 816,
+          "y": 384,
+          "width": 112,
+          "height": 164
+        }
+      ],
+      "clickAt": null,
+      "typing": false,
+      "scroll": true
+    }
+  ]
+}

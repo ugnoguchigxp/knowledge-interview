@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
-import { chromium, type Locator, type Page } from 'playwright';
+import { chromium, type Locator } from 'playwright';
 import { locatorExpression } from '../../src/codegen.js';
 import type { Config } from '../../src/config.js';
 import type { ScenarioBody, Step, Target, TextValue } from '../../src/contracts.js';
@@ -80,7 +80,7 @@ const cursorScript = () => {
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', draw); else draw();
 };
 
-function valueOf(value: TextValue | Step['value'] | undefined, values: Record<string, string>): string {
+function textOf(value: TextValue | Step['value'] | undefined, values: Record<string, string>): string {
   if (!value) throw new Error('値がありません');
   if (value.kind === 'literal') return value.text;
   if (value.kind === 'param' || value.kind === 'secret') {
@@ -204,7 +204,7 @@ async function perform(input: RecordInput, rawDir: string, cursor: boolean) {
           await glide(locator);
           await locator.click();
           await locator.fill('');
-          await locator.pressSequentially(valueOf(step.value, values), { delay: 90 });
+          await locator.pressSequentially(textOf(step.value, values), { delay: 90 });
           break;
         }
         case 'press':
@@ -289,7 +289,9 @@ export async function recordDemo(input: RecordInput): Promise<RecordResult> {
   filters.push('format=yuv420p');
   const args = ['-v', 'error', '-y', '-i', raw, ...voices.flatMap((voice) => ['-i', voice.file])];
   const graph = ['[0:v]' + filters.join(',') + '[v]'];
-  voices.forEach((voice, i) => graph.push('[' + (i + 1) + ':a]aresample=44100,adelay=' + Math.round(voice.at * 1000) + ':all=1[a' + i + ']'));
+  voices.forEach((voice, i) => {
+    graph.push('[' + (i + 1) + ':a]aresample=44100,adelay=' + Math.round(voice.at * 1000) + ':all=1[a' + i + ']');
+  });
   if (voices.length > 0) {
     graph.push(voices.map((_, i) => '[a' + i + ']').join('') + 'amix=inputs=' + voices.length + ':normalize=0:duration=longest[a]');
   }

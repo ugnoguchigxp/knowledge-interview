@@ -79,11 +79,11 @@ export function useProjectMaterial(projectId: string, enabled: boolean, version 
         const details = await Promise.all(assets.map((asset) => request<Detail>(assetUrl(asset.id), init)));
         const items: MaterialItem[] = [];
         const evidence = new Map<string, MaterialEvidence>();
-        details.forEach((detail) => {
+        for (const detail of details) {
           const assetName = detail.asset.name;
-          detail.items.forEach((item) => items.push({ item, assetId: detail.asset.id, assetName }));
-          detail.evidence.forEach((entry) => evidence.set(entry.id, { evidence: entry, assetName }));
-        });
+          for (const item of detail.items) items.push({ item, assetId: detail.asset.id, assetName });
+          for (const entry of detail.evidence) evidence.set(entry.id, { evidence: entry, assetName });
+        }
         setState({ key, value: { items, evidence } });
       } catch (error) {
         if (!controller.signal.aborted) setState({ key, value: { items: [], evidence: new Map(), error: errorText(error) } });

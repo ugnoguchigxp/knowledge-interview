@@ -7,7 +7,9 @@ export function EvidenceMedia({ entry, large = false }: { entry: Evidence; large
   return entry.kind === 'image'
     ? <img src={src} className={large ? 'large-evidence' : 'evidence-image'} alt={'原本 ' + clock(entry.startUs, true) + ' の画像'} loading={large ? 'eager' : 'lazy'} />
     : entry.kind === 'audio'
+      // biome-ignore lint/a11y/useMediaCaption: 担当者が録音した原音で、字幕ファイルは存在しない（文字起こしは別画面で表示する）
       ? <audio src={src} controls preload="none" aria-label={'原音 ' + clock(entry.startUs)} />
+      // biome-ignore lint/a11y/useMediaCaption: 担当者が録画したクリップで、字幕ファイルは存在しない（文字起こしは別画面で表示する）
       : <video src={src} controls preload="metadata" playsInline aria-label={'クリップ ' + clock(entry.startUs)} />;
 }
 
@@ -48,29 +50,31 @@ export function EvidenceReview({ detail, selected, onSelected, seek, run, refres
     {group && <div className="candidate-note">
       <p>{group.reason}</p>
       {group.observations?.length && <details><summary>画面の読み取り候補</summary>
-        <ul>{group.observations.map((observation, index) => <li key={index}>{observation}</li>)}</ul></details>}
-      <div className="tools"><button className="time-link" onClick={() => seek(group.startUs)}>{clock(group.startUs, true)} へ移動</button>
+        <ul>{group.observations.map((observation, index) =>
+          // biome-ignore lint/suspicious/noArrayIndexKey: 観点の文字列リストで ID を持たず、表示専用で並べ替えない
+          <li key={index}>{observation}</li>)}</ul></details>}
+      <div className="tools"><button type="button" className="time-link" onClick={() => seek(group.startUs)}>{clock(group.startUs, true)} へ移動</button>
         <span className={'badge ' + (typeof accepted === 'string' ? 'good' : '')}>
           {accepted === null ? '採用見送り' : typeof accepted === 'string' ? '採用済み' : items.length ? '未選択' : '候補なし'}
         </span>
-        {items.length > 0 && <button disabled={accepted === null || working} onClick={() => select(null)}>採用を見送る</button>}</div>
+        {items.length > 0 && <button type="button" disabled={accepted === null || working} onClick={() => select(null)}>採用を見送る</button>}</div>
     </div>}
     {!group && items.length === 0 && <p className="muted">画像やクリップはまだありません。解析するか、原本から切り出してください。</p>}
     <div className="evidence-grid">
       {items.map((entry) => <article className={'evidence-card ' + (entry.id === accepted ? 'selected' : '')} key={entry.id}>
-        {entry.kind === 'image' ? <button className="image-button" onClick={() => open(entry)}
+        {entry.kind === 'image' ? <button type="button" className="image-button" onClick={() => open(entry)}
           aria-label={clock(entry.startUs, true) + ' の画像を拡大'}><EvidenceMedia entry={entry} /></button> : <EvidenceMedia entry={entry} />}
         <div className="evidence-caption">
-          <button className="time-link" onClick={() => seek(entry.startUs)}>{clock(entry.startUs, true)}
+          <button type="button" className="time-link" onClick={() => seek(entry.startUs)}>{clock(entry.startUs, true)}
             {entry.endUs !== null ? ' – ' + clock(entry.endUs, true) : ''}</button>
           <p>{entry.reason}</p>
           {entry.pts !== null && <small className="mono">PTS {entry.pts} · {entry.timeBase}
             {entry.streamIndex !== undefined && ' · ストリーム ' + entry.streamIndex}</small>}
           <div className="tools">
-            {group && <button onClick={() => select(entry.id)} disabled={entry.id === accepted || working}>
+            {group && <button type="button" onClick={() => select(entry.id)} disabled={entry.id === accepted || working}>
               {entry.id === accepted ? '採用済み' : typeof accepted === 'string' ? '差し替える' : '採用'}</button>}
-            <button onClick={() => onKnowledge(entry, group?.segmentId)}>知識に追加</button>
-            {entry.kind !== 'image' && <button className="link" onClick={() => open(entry)}>詳細</button>}
+            <button type="button" onClick={() => onKnowledge(entry, group?.segmentId)}>知識に追加</button>
+            {entry.kind !== 'image' && <button type="button" className="link" onClick={() => open(entry)}>詳細</button>}
           </div>
         </div>
       </article>)}
@@ -90,14 +94,14 @@ function Preview({ entry, run, refresh, close, original, onOpen, select }: {
   const [action, setAction] = useState<'crop' | 'mask' | 'annotate'>('mask');
   const [busy, setBusy] = useState(false);
   return <>
-    <div className="panel-heading"><h2>原本 {clock(entry.startUs, true)}</h2><button onClick={close} aria-label="画像の詳細を閉じる">閉じる</button></div>
+    <div className="panel-heading"><h2>原本 {clock(entry.startUs, true)}</h2><button type="button" onClick={close} aria-label="画像の詳細を閉じる">閉じる</button></div>
     <EvidenceMedia entry={entry} large />
     <p>{entry.reason}</p>
     <div className="tools">
       <a className="button" href={evidenceUrl(entry.id) + '?download=yes'}>ファイルを保存</a>
-      {original && <button onClick={() => onOpen(original)}>元画像を表示</button>}
-      {select && <button onClick={() => { select(entry.id); close(); }}>この根拠を採用</button>}
-      <button className="danger" disabled={busy} onClick={() => {
+      {original && <button type="button" onClick={() => onOpen(original)}>元画像を表示</button>}
+      {select && <button type="button" onClick={() => { select(entry.id); close(); }}>この根拠を採用</button>}
+      <button type="button" className="danger" disabled={busy} onClick={() => {
         if (!window.confirm('この根拠を削除しますか？ 参照している承認済みの知識は再確認が必要になります。')) return;
         setBusy(true);
         void run(async () => {
@@ -127,7 +131,7 @@ function Preview({ entry, run, refresh, close, original, onOpen, select }: {
             <label key={name}>{label}（%）<input name={name} type="number" min={name.length > 1 ? 1 : 0} max={100}
               step="0.1" defaultValue={name.length > 1 ? 30 : 10} required /></label>)}
         </div>
-        <button disabled={busy}>派生画像を保存</button>
+        <button type="submit" disabled={busy}>派生画像を保存</button>
       </form>
     </details>}
   </>;

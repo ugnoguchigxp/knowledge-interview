@@ -1,10 +1,12 @@
 /** 構成の部分更新と整合性の検査（純粋関数）。担当: domain */
+import { isDeepStrictEqual } from 'node:util';
 import { Value } from 'typebox/value';
 import { Problem } from '../config.js';
 import {
   maxPresentationUs, presentationSchema,
   type Chapter, type PresentationBody, type PresentationOp, type RectKeyframe, type Scene,
 } from './contracts.js';
+import { narrationCaptions } from './draft.js';
 import { buildTimeline } from './time.js';
 
 const notFound = (what: string, id: string) => new Problem(404, what + '「' + id + '」が見つかりません。');
@@ -33,6 +35,12 @@ function remove<T extends { id: string }>(list: T[], id: string, what: string) {
   const index = list.findIndex((entry) => entry.id === id);
   if (index < 0) throw notFound(what, id);
   list.splice(index, 1);
+}
+
+/** 文・区切り・時刻・IDまで生成時のままかを、変更前の語りと尺で確かめる。 */
+function hasGeneratedCaptions(scene: Scene): boolean {
+  if (scene.narration?.kind !== 'tts' || !scene.narration.text.trim()) return false;
+  return isDeepStrictEqual(scene.captions, narrationCaptions(scene));
 }
 
 function apply(body: PresentationBody, op: PresentationOp) {
@@ -72,10 +80,18 @@ function apply(body: PresentationBody, op: PresentationOp) {
       chapter.scenes[index] = op.scene;
       return;
     }
+    case 'setNarration':
     case 'patchScene': {
       const { chapter, index, scene } = locate(body, op.sceneId);
-      const patch = Object.fromEntries(Object.entries(op.patch).filter(([key, value]) => key !== 'id' && value !== undefined));
-      chapter.scenes[index] = { ...scene, ...patch } as Scene;
+      const patch = op.op === 'setNarration' ? { narration: op.narration }
+        : Object.fromEntries(Object.entries(op.patch).filter(([key, value]) => key !== 'id' && value !== undefined));
+      const next = { ...scene, ...patch } as Scene;
+      const changed = 'narration' in patch || next.durationUs !== scene.durationUs;
+      const create = 'narration' in patch && !scene.captions.length;
+      if (changed && !('captions' in patch) && next.narration?.kind === 'tts' && (create || hasGeneratedCaptions(scene))) {
+        next.captions = narrationCaptions(next);
+      }
+      chapter.scenes[index] = next;
       return;
     }
     case 'removeScene': {
@@ -104,9 +120,11 @@ function apply(body: PresentationBody, op: PresentationOp) {
     case 'removeCaption':
       remove(locate(body, op.sceneId).scene.captions, op.captionId, '字幕');
       return;
-    case 'setNarration':
-      locate(body, op.sceneId).scene.narration = op.narration;
+    case 'syncCaptions': {
+      const { scene } = locate(body, op.sceneId);
+      scene.captions = narrationCaptions(scene);
       return;
+    }
   }
 }
 

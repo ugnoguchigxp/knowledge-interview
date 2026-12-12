@@ -10,6 +10,7 @@ import type { KnowledgeRevision, Segment } from '../contracts.js';
 import { guardSecrets, timecode } from '../export.js';
 import type { Store } from '../store.js';
 import { projectRedactor, type Vault } from '../vault.js';
+import { escapeHtml } from './compose.js';
 import type { RenderJob } from './contracts.js';
 import { buildGateInput } from './facts.js';
 import { evaluateGate } from './gate.js';
@@ -17,8 +18,6 @@ import { hyperframesVersion, renderFile } from './job.js';
 
 export type PackageFile = { path: string; size: number; cleanup: () => Promise<void> };
 
-const escape = (value: string) => value.replace(/[&<>"']/g, (s) =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[s]!);
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const clock = (us: number) => timecode(us, '.').slice(0, 8);
 
@@ -42,30 +41,31 @@ function knowledgeOf(store: Store, sources: { assetId: string; itemId: string; r
 function indexHtml(title: string, description: string, audience: string, chapters: ChapterFile[], knowledge: SourceKnowledge[]) {
   const byItem = new Map(knowledge.map((entry) => [entry.itemId, entry]));
   const chapterList = chapters.map((chapter) => '<li><button type="button" data-start="' + (chapter.startUs / 1_000_000) + '">'
-    + escape(clock(chapter.startUs) + ' ' + chapter.title) + '</button>'
-    + chapter.itemIds.filter((id) => byItem.has(id)).map((id) => ' <a href="#k-' + escape(id) + '">出典の知識</a>').join('') + '</li>').join('\n');
+    + escapeHtml(clock(chapter.startUs) + ' ' + chapter.title) + '</button>'
+    + chapter.itemIds.filter((id) => byItem.has(id)).map((id) => ' <a href="#k-' + escapeHtml(id) + '">出典の知識</a>').join('') + '</li>').join('\n');
   const sections = knowledge.map((entry) => {
     const body = entry.revision.body;
-    const claims = body.claims.map((claim) => '<li><p>' + escape(claim.text) + '（' + escape(claim.source) + '）</p>'
+    const claims = body.claims.map((claim) => '<li><p>' + escapeHtml(claim.text) + '（' + escapeHtml(claim.source) + '）</p>'
       + claim.segmentIds.flatMap((id) => {
         const segment = entry.segments.get(id);
-        return segment ? ['<blockquote>原本 ' + escape(clock(segment.startUs)) + '〜' + escape(clock(segment.endUs)) + ' '
-          + escape(segment.text) + '</blockquote>'] : [];
+        return segment ? ['<blockquote>原本 ' + escapeHtml(clock(segment.startUs)) + '〜' + escapeHtml(clock(segment.endUs)) + ' '
+          + escapeHtml(segment.text) + '</blockquote>'] : [];
       }).join('')
       + claim.evidenceIds.flatMap((id) => {
         const evidence = entry.evidence.get(id);
-        return evidence ? ['<p class="evidence">証拠（' + escape(evidence.kind) + '）原本 ' + escape(clock(evidence.startUs)) + ' '
-          + escape(evidence.reason) + '</p>'] : [];
+        return evidence ? ['<p class="evidence">証拠（' + escapeHtml(evidence.kind) + '）原本 ' + escapeHtml(clock(evidence.startUs)) + ' '
+          + escapeHtml(evidence.reason) + '</p>'] : [];
       }).join('') + '</li>').join('\n');
-    return '<section id="k-' + escape(entry.itemId) + '"><h2>' + escape(body.title) + '</h2><p>' + escape(body.kind)
-      + (body.conditions ? '：' + escape(body.conditions) : '') + '</p><ul>' + claims + '</ul></section>';
+    return '<section id="k-' + escapeHtml(entry.itemId) + '"><h2>' + escapeHtml(body.title) + '</h2><p>' + escapeHtml(body.kind)
+      + (body.conditions ? '：' + escapeHtml(body.conditions) : '') + '</p><ul>' + claims + '</ul></section>';
   }).join('\n');
   return '<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-    + '<title>' + escape(title) + '</title><style>body{font-family:system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem;line-height:1.6}'
+    + '<title>' + escapeHtml(title) + '</title><style>body{font-family:system-ui,sans-serif;max-width:60rem;margin:0 auto;padding:1rem;line-height:1.6}'
     + 'video{width:100%;background:#000}blockquote{margin:.25rem 0 .25rem 1rem;color:#444}.evidence{color:#444}button{font:inherit;cursor:pointer}</style></head><body>'
-    + '<h1>' + escape(title) + '</h1>' + (audience === 'review' ? '<p><strong>レビュー用（未承認）</strong></p>' : '')
-    + (description ? '<p>' + escape(description) + '</p>' : '')
-    + '<video id="player" controls preload="metadata" src="presentation.mp4"><track kind="captions" srclang="ja" label="日本語" src="captions.vtt" default></video>'
+    + '<h1>' + escapeHtml(title) + '</h1>' + (audience === 'review' ? '<p><strong>レビュー用（未承認）</strong></p>' : '')
+    + (description ? '<p>' + escapeHtml(description) + '</p>' : '')
+    + '<video id="player" controls preload="metadata" src="presentation.mp4"><track kind="captions" srclang="ja" label="日本語" src="captions.vtt"></video>'
+    + '<p>字幕は映像に焼き込まれています。<a href="captions.vtt" download>字幕ファイル（VTT）を保存</a></p>'
     + '<h2>チャプター</h2><ol>' + chapterList + '</ol>' + sections
     + '<script>document.querySelectorAll("button[data-start]").forEach(function(b){b.addEventListener("click",function(){'
     + 'var v=document.getElementById("player");v.currentTime=Number(b.dataset.start);v.play();});});</script></body></html>\n';

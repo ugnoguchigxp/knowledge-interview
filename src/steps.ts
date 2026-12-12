@@ -16,6 +16,10 @@ import { run } from './process.js';
 import { localModel } from './providers.js';
 import { looksMaskedText, looksSecretLabel, type Redactor } from './redact.js';
 import { displaySize, sampleScreen, type Box, type ScreenFrame, type ScreenTransition } from './screen.js';
+import {
+  ASSEMBLY, BUTTON_LIKE, EFFECT_TARGET, GEOMETRY, IMAGE_COMMAND, LABEL, MODEL_INPUT, NEAREST_LINE, NEW_TEXT, ROW_OF, RULES,
+  SECRET_LAYOUT, TEXT_COMPARE, TYPED_AT_CLICK,
+} from './screen-tuning.js';
 import { cleanUrl, urlAt } from './navigation.js';
 import type { Asset, StoredEvidence } from './store.js';
 
@@ -111,7 +115,7 @@ const tuple = (box: NBox): [number, number, number, number] => [unit(box.x), uni
 
 /** 矩形を内側へ縮める（各辺、最大でも大きさの1/4まで）。 */
 const shrink = (box: NBox, dx: number, dy: number): NBox => {
-  const [mx, my] = [Math.min(dx, box.w / 4), Math.min(dy, box.h / 4)];
+  const [mx, my] = [Math.min(dx, box.w * GEOMETRY.shrinkMaxFraction), Math.min(dy, box.h * GEOMETRY.shrinkMaxFraction)];
   return { x: box.x + mx, y: box.y + my, w: box.w - 2 * mx, h: box.h - 2 * my };
 };
 
@@ -130,12 +134,12 @@ function nearestLabel(lines: OcrLine[], region: NBox): OcrLine | null {
   let best: { line: OcrLine; distance: number } | null = null;
   for (const line of lines) {
     const box = lineBox(line);
-    if (share(box, region) >= 0.5 || looksMaskedText(line.text)) continue;
+    if (share(box, region) >= LABEL.maxOverlapShare || looksMaskedText(line.text)) continue;
     const middle = box.y + box.h / 2;
-    const left = Math.abs(middle - (region.y + region.h / 2)) <= Math.max(region.h, 0.03) && box.x + box.w <= region.x + 0.01
-      && region.x - (box.x + box.w) <= 0.35 ? region.x - (box.x + box.w) : Infinity;
-    const above = box.y + box.h <= region.y + 0.01 && region.y - (box.y + box.h) <= Math.max(0.07, 2 * region.h)
-      && box.x <= region.x + region.w && box.x + box.w >= region.x - 0.15 ? region.y - (box.y + box.h) : Infinity;
+    const left = Math.abs(middle - (region.y + region.h / 2)) <= Math.max(region.h, LABEL.leftRowMinTolerance) && box.x + box.w <= region.x + LABEL.leftEdgeSlack
+      && region.x - (box.x + box.w) <= LABEL.leftMaxGap ? region.x - (box.x + box.w) : Infinity;
+    const above = box.y + box.h <= region.y + LABEL.aboveEdgeSlack && region.y - (box.y + box.h) <= Math.max(LABEL.aboveMinGap, LABEL.aboveHeightFactor * region.h)
+      && box.x <= region.x + region.w && box.x + box.w >= region.x - LABEL.aboveLeftSlack ? region.y - (box.y + box.h) : Infinity;
     const distance = Math.min(left, above);
     if (distance < (best?.distance ?? Infinity)) best = { line, distance };
   }
@@ -147,14 +151,15 @@ function secretValueBoxes(lines: OcrLine[]): NBox[] {
   const boxes: NBox[] = [];
   for (const line of lines) {
     if (looksMaskedText(line.text)) boxes.push(lineBox(line));
-    if (!looksSecretLabel(line.text) || line.text.length > 24) continue;
+    if (!looksSecretLabel(line.text) || line.text.length > SECRET_LAYOUT.maxLabelChars) continue;
     const label = lineBox(line);
     for (const other of lines) {
       if (other === line || looksSecretLabel(other.text)) continue;
       const box = lineBox(other);
-      const right = Math.abs(box.y + box.h / 2 - (label.y + label.h / 2)) <= label.h * 0.6
-        && box.x >= label.x + label.w - 0.01 && box.x - (label.x + label.w) <= 0.3;
-      const below = box.y >= label.y + label.h - 0.005 && box.y - (label.y + label.h) <= label.h * 1.2 && Math.abs(box.x - label.x) <= 0.08;
+      const right = Math.abs(box.y + box.h / 2 - (label.y + label.h / 2)) <= label.h * SECRET_LAYOUT.rightRowTolerance
+        && box.x >= label.x + label.w - SECRET_LAYOUT.rightEdgeSlack && box.x - (label.x + label.w) <= SECRET_LAYOUT.rightMaxGap;
+      const below = box.y >= label.y + label.h - SECRET_LAYOUT.belowEdgeSlack && box.y - (label.y + label.h) <= label.h * SECRET_LAYOUT.belowMaxGapFactor
+        && Math.abs(box.x - label.x) <= SECRET_LAYOUT.belowLeftTolerance;
       if (right || below) boxes.push(box);
     }
   }
@@ -164,7 +169,7 @@ function secretValueBoxes(lines: OcrLine[]): NBox[] {
 /** 変化領域が秘密情報の入力か。●の表示、または秘密情報らしいラベルが手がかり。 */
 function secretInput(region: NBox, before: OcrLine[], after: OcrLine[]): { label: string | null } | null {
   const lines = [...before, ...after];
-  const masked = lines.some((line) => looksMaskedText(line.text) && meets(lineBox(line), region, 0.01));
+  const masked = lines.some((line) => looksMaskedText(line.text) && meets(lineBox(line), region, SECRET_LAYOUT.maskedMargin));
   const inside = lines.find((line) => looksSecretLabel(line.text) && meets(lineBox(line), region));
   const label = nearestLabel(lines, region);
   if (masked || inside || label && looksSecretLabel(label.text)) {
@@ -191,8 +196,8 @@ type Context = {
   first: boolean;
 };
 
-const newLines = (context: Context) => context.after.filter((line) => meets(lineBox(line), context.region, 0.01)
-  && norm(line.text).length >= 2 && !context.before.some((other) => norm(other.text) === norm(line.text)));
+const newLines = (context: Context) => context.after.filter((line) => meets(lineBox(line), context.region, NEW_TEXT.regionMargin)
+  && norm(line.text).length >= NEW_TEXT.minChars && !context.before.some((other) => norm(other.text) === norm(line.text)));
 
 /** ロゴや図を文字として読んだらしい行（文字の間に引用符や縦線が挟まる「DYouTube"P」など）は確認に使わない。 */
 const plausible = (text: string) => !/[\p{L}\p{N}]["'`´|\\][\p{L}\p{N}]/u.test(text.replace(/(\p{L})'(s|t|re|ll|ve|d|m)\b/gu, '$1$2'));
@@ -203,22 +208,22 @@ const plausible = (text: string) => !/[\p{L}\p{N}]["'`´|\\][\p{L}\p{N}]/u.test(
  */
 function headline(context: Context): OcrLine | undefined {
   const texts = context.after.map((line) => norm(line.text));
-  const unique = newLines(context).filter((line) => line.box[2] <= 0.4 && /[\p{L}]{2}/u.test(line.text) && plausible(line.text) && texts.filter((text) => text.includes(norm(line.text))).length === 1);
+  const unique = newLines(context).filter((line) => line.box[2] <= NEW_TEXT.headlineMaxWidth && /[\p{L}]{2}/u.test(line.text) && plausible(line.text) && texts.filter((text) => text.includes(norm(line.text))).length === 1);
   const tallest = Math.max(0, ...unique.map((line) => line.box[3]));
-  return unique.filter((line) => line.box[3] >= 0.75 * tallest).sort((a, b) => a.box[1] - b.box[1])[0];
+  return unique.filter((line) => line.box[3] >= NEW_TEXT.headlineMinHeightShare * tallest).sort((a, b) => a.box[1] - b.box[1])[0];
 }
 
 /** ボタンらしい小さな文字か。 */
-const buttonLike = (line: OcrLine) => line.box[2] <= 0.3 && line.box[3] <= 0.1 && line.text.length <= 24;
+const buttonLike = (line: OcrLine) => line.box[2] <= BUTTON_LIKE.maxWidth && line.box[3] <= BUTTON_LIKE.maxHeight && line.text.length <= BUTTON_LIKE.maxChars;
 
 /**
  * 同じ文字が画面に複数あるとき（表の各行の「編集」など）、同じ行の左端のセルの文字で行を指定する。
  */
 function rowOf(line: OcrLine, lines: OcrLine[]): { role: string; name: string; exact: boolean } | undefined {
-  if (lines.filter((other) => norm(other.text) === norm(line.text)).length < 2) return undefined;
+  if (lines.filter((other) => norm(other.text) === norm(line.text)).length < ROW_OF.minDuplicates) return undefined;
   const [, y, , h] = line.box;
-  const left = lines.filter((other) => other !== line && other.box[0] + other.box[2] <= line.box[0] + 0.005
-    && Math.abs(other.box[1] + other.box[3] / 2 - (y + h / 2)) <= 0.6 * Math.max(h, other.box[3]) && norm(other.text).length >= 2)
+  const left = lines.filter((other) => other !== line && other.box[0] + other.box[2] <= line.box[0] + ROW_OF.leftEdgeSlack
+    && Math.abs(other.box[1] + other.box[3] / 2 - (y + h / 2)) <= ROW_OF.rowTolerance * Math.max(h, other.box[3]) && norm(other.text).length >= ROW_OF.minCellChars)
     .sort((a, b) => a.box[0] - b.box[0])[0];
   return left ? { role: 'row', name: left.text.slice(0, 200), exact: false } : undefined;
 }
@@ -230,7 +235,7 @@ function rowOf(line: OcrLine, lines: OcrLine[]): { role: string; name: string; e
 function effectTarget(context: Context): OcrLine | undefined {
   const after = context.after.map((line) => norm(line.text));
   const fresh = newLines(context).map((line) => norm(line.text));
-  const found = context.before.filter((line) => buttonLike(line) && norm(line.text).length >= 2 && norm(line.text).length <= 12
+  const found = context.before.filter((line) => buttonLike(line) && norm(line.text).length >= EFFECT_TARGET.minChars && norm(line.text).length <= EFFECT_TARGET.maxChars
     && !after.includes(norm(line.text)) && fresh.some((text) => text.includes(norm(line.text)) && text !== norm(line.text)));
   return new Set(found.map((line) => norm(line.text))).size === 1 ? found[0] : undefined;
 }
@@ -238,7 +243,7 @@ function effectTarget(context: Context): OcrLine | undefined {
 /** 1文字だけの英数字・記号（アイコンの読み取り）。漢字・かな1文字のボタンは名前として使う。 */
 const iconLike = (text: string) => {
   const chars = [...norm(text)];
-  return chars.length < 2 && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
+  return chars.length <= BUTTON_LIKE.iconMaxChars && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
 };
 
 function nearestLine(context: Context): OcrLine | null {
@@ -251,11 +256,11 @@ function nearestLine(context: Context): OcrLine | null {
     const [bx, by, bw, bh] = line.box;
     const dx = Math.max(bx - x, 0, x - (bx + bw)) * context.aspect;
     // 縦のずれを重く見る。リンクやボタンは文字より横に広く、押した行の文字の方が、近くの別の行の文字より確か
-    const dy = 2 * Math.max(by - y, 0, y - (by + bh));
+    const dy = NEAREST_LINE.verticalWeight * Math.max(by - y, 0, y - (by + bh));
     const distance = Math.hypot(dx, dy);
     if (distance < (best?.distance ?? Infinity)) best = { line, distance };
   }
-  return best && best.distance <= 0.05 ? best.line : null;
+  return best && best.distance <= NEAREST_LINE.maxDistance ? best.line : null;
 }
 
 /**
@@ -267,16 +272,16 @@ function replaced(before: OcrLine[], after: OcrLine[]): boolean {
   const centre = (line: OcrLine) => [line.box[0] + line.box[2] / 2, line.box[1] + line.box[3] / 2] as const;
   const kept = before.filter((line) => remaining.has(norm(line.text)) || after.some((other) => {
     const [[ax, ay], [bx, by]] = [centre(line), centre(other)];
-    return Math.abs(ax - bx) <= 0.03 && Math.abs(ay - by) <= 0.03 && alike(line.text, other.text);
+    return Math.abs(ax - bx) <= TEXT_COMPARE.sameSpotTolerance && Math.abs(ay - by) <= TEXT_COMPARE.sameSpotTolerance && alike(line.text, other.text);
   }));
-  return kept.length < 0.5 * before.length;
+  return kept.length < TEXT_COMPARE.keptFraction * before.length;
 }
 
 /** 文字の半分以上が共通する（同じ文言の読み違いとみなす）。 */
 function alike(a: string, b: string): boolean {
   const [x, y] = [[...norm(a)], [...norm(b)]];
   if (!x.length || !y.length) return false;
-  return x.filter((char) => y.includes(char)).length >= 0.5 * Math.max(x.length, y.length);
+  return x.filter((char) => y.includes(char)).length >= TEXT_COMPARE.alikeFraction * Math.max(x.length, y.length);
 }
 
 /**
@@ -288,12 +293,12 @@ function typedAtClick(context: Context): { text: string; placeholder: OcrLine | 
   const { click, before, after, region } = context;
   if (!click || context.transition.scroll) return null;
   // 画面が切り替わった（操作前の文字の半分以上が消えた）なら入力ではない。文字が少ない画面では面積で判断する
-  if (before.length >= 4 ? replaced(before, after) : region.w * region.h >= 0.5) return null;
-  const row = (line: OcrLine) => click.y >= line.box[1] - 0.01 && click.y <= line.box[1] + line.box[3] + 0.01;
+  if (before.length >= TEXT_COMPARE.minLinesForReplaced ? replaced(before, after) : region.w * region.h >= TEXT_COMPARE.switchedArea) return null;
+  const row = (line: OcrLine) => click.y >= line.box[1] - TYPED_AT_CLICK.rowSlack && click.y <= line.box[1] + line.box[3] + TYPED_AT_CLICK.rowSlack;
   const known = new Set(before.map((line) => norm(line.text)));
-  const line = after.filter((candidate) => row(candidate) && !known.has(norm(candidate.text)) && norm(candidate.text).length >= 2
-    && !looksMaskedText(candidate.text) && candidate.box[2] <= 0.6 && candidate.box[3] <= 0.08
-    && click.x >= candidate.box[0] - 0.02 && click.x <= candidate.box[0] + candidate.box[2] + 0.35)
+  const line = after.filter((candidate) => row(candidate) && !known.has(norm(candidate.text)) && norm(candidate.text).length >= TYPED_AT_CLICK.minChars
+    && !looksMaskedText(candidate.text) && candidate.box[2] <= TYPED_AT_CLICK.maxWidth && candidate.box[3] <= TYPED_AT_CLICK.maxHeight
+    && click.x >= candidate.box[0] - TYPED_AT_CLICK.clickLeftSlack && click.x <= candidate.box[0] + candidate.box[2] + TYPED_AT_CLICK.clickRightSlack)
     .sort((a, b) => Math.abs(a.box[0] + a.box[2] / 2 - click.x) - Math.abs(b.box[0] + b.box[2] / 2 - click.x))[0];
   if (!line) return null;
   const overlaps = (other: OcrLine) => other.box[0] < line.box[0] + line.box[2] && line.box[0] < other.box[0] + other.box[2];
@@ -308,7 +313,7 @@ function typedAtClick(context: Context): { text: string; placeholder: OcrLine | 
   let text = line.text.trim();
   // 入力欄の左のアイコン（虫眼鏡など）を1文字として読んだもの
   const icon = /^(\S)\s+(.{2,})$/u.exec(text);
-  if (icon && placeholder && line.box[0] < placeholder.box[0] - 0.005) text = icon[2]!;
+  if (icon && placeholder && line.box[0] < placeholder.box[0] - TYPED_AT_CLICK.iconLeftSlack) text = icon[2]!;
   return { text, placeholder, line };
 }
 
@@ -327,20 +332,20 @@ type Names = { secret: (label: string | null) => string };
 function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<Step, 'id' | 'evidence' | 'segmentIds' | 'knowledgeIds' | 'span' | 'destructive'> | null {
   const { transition, region, before, after } = context;
   const box = transition.changed.length ? union(transition.changed) : null;
-  const inputShaped = !!box && box.height <= 64 && box.width >= 2 * box.height;
+  const inputShaped = !!box && box.height <= RULES.inputMaxHeightPx && box.width >= RULES.inputMinAspect * box.height;
   const regionBox = tuple(region);
   const base = { expect: [] as Expectation[], source: '推定' as Step['source'] };
   const label = nearestLabel([...before, ...after], context.core);
-  const here = (line: OcrLine) => share(lineBox(line), context.core) >= 0.3;
+  const here = (line: OcrLine) => share(lineBox(line), context.core) >= RULES.hereOverlapShare;
   // 同じ場所の文字の読み違い（押したボタンの見た目の変化で「検索」→「検褱」）は入力した文字に数えない
   const typed = after.filter((line) => here(line) && norm(line.text) !== norm(label?.text ?? '')
-    && !before.some((other) => here(other) && (norm(other.text) === norm(line.text) || share(lineBox(other), lineBox(line)) >= 0.5 && alike(other.text, line.text))))
+    && !before.some((other) => here(other) && (norm(other.text) === norm(line.text) || share(lineBox(other), lineBox(line)) >= RULES.misreadOverlapShare && alike(other.text, line.text))))
     .sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
-  const clickedInside = !!context.click && meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, 0.02);
+  const clickedInside = !!context.click && meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, RULES.clickInsideMargin);
   // 1回しか変化が見えなかった入力: クリックがなく、ごく小さな範囲に新しい文字が現れた
-  const smallTyped = !context.click && !transition.scroll && region.w * region.h < 0.03 && !!label
-    && (typed.length > 0 || region.w * region.h < 0.01 && after.some((line) => share(lineBox(line), context.core) >= 0.5
-      && line.box[2] >= 2 * line.box[3] && norm(line.text) !== norm(label.text)));
+  const smallTyped = !context.click && !transition.scroll && region.w * region.h < RULES.smallTypedArea && !!label
+    && (typed.length > 0 || region.w * region.h < RULES.smallTypedBlankArea && after.some((line) => share(lineBox(line), context.core) >= RULES.smallTypedOverlapShare
+      && line.box[2] >= RULES.smallTypedMinAspect * line.box[3] && norm(line.text) !== norm(label.text)));
   if (transition.typing || smallTyped || inputShaped && !transition.scroll && (!clickedInside || typed.length > 0)) {
     const secret = secretInput(region, before, after);
     // 入力欄の中にあって入力とともに消えた文字は placeholder。離れたラベルより確かな手がかりなので優先する
@@ -400,22 +405,22 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
   if (context.click) {
     // 押した位置から離れた所の小さな変化で、文字も変わらない（カーソルが動き出した跡、キャレットなど）は操作ではない。
     // チェックボックスのように押した所そのものが変わる場合は残す
-    const away = !meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, 0.03);
-    if (away && region.w * region.h < 0.002 && !newLines(context).length) return null;
+    const away = !meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, RULES.awayMargin);
+    if (away && region.w * region.h < RULES.awayMaxArea && !newLines(context).length) return null;
     const line = nearestLine(context);
     if (line) return clicked(line);
     // 文字を読み取れていて、対象の文字も文字の変化もない小さな変化（クリックの波紋の名残など）は操作に数えない
-    if (before.length + after.length > 0 && !expected && region.w * region.h < 0.05) return null;
+    if (before.length + after.length > 0 && !expected && region.w * region.h < RULES.rippleMaxArea) return null;
     const { x, y } = context.click;
     return { ...base, action: 'click', expect, source: '未確認', intent: intentOf(context, ''),
-      target: { box: tuple({ x: x - 0.02, y: y - 0.02, w: 0.04, h: 0.04 }) },
+      target: { box: tuple({ x: x - RULES.blindClickRadius, y: y - RULES.blindClickRadius, w: 2 * RULES.blindClickRadius, h: 2 * RULES.blindClickRadius }) },
       note: '録画の画面から押した対象の文字を読み取れませんでした。' };
   }
   // 画面全体が切り替わったときは、文言の出入りが多く「押した対象」を文言から推定できない
-  const switched = region.w * region.h >= 0.5 && (before.length < 4 || replaced(before, after));
+  const switched = region.w * region.h >= TEXT_COMPARE.switchedArea && (before.length < TEXT_COMPARE.minLinesForReplaced || replaced(before, after));
   const effect = switched ? undefined : effectTarget(context);
   if (effect) return clicked(effect, 'クリック位置が録画に写っていないため、操作後に現れた文言から対象を推定しました。');
-  if (region.w * region.h >= 0.5) {
+  if (region.w * region.h >= TEXT_COMPARE.switchedArea) {
     if (context.first) {
       return { ...base, action: 'navigate', expect, source: '未確認', intent: intentOf(context, '画面を開く'),
         note: '録画の最初に画面が表示されました。開くURLは録画から読み取れません。' };
@@ -481,7 +486,7 @@ export function parseModelStep(raw: unknown, redactor: Redactor): Pick<Step, 'ac
 
 const ffmpegImage = (config: Config, input: string, filter: string, output: string, signal: AbortSignal) =>
   run(config.ffmpeg, [...ffmpegBase, '-protocol_whitelist', 'file', '-i', input, '-vf', filter,
-    '-frames:v', '1', '-update', '1', output], { signal, timeoutMs: 120_000 });
+    '-frames:v', '1', '-update', '1', output], { signal, timeoutMs: IMAGE_COMMAND.timeoutMs });
 
 /** 伏字済みの文字に含まれる秘密情報の名前（［伏字:NAME］）。OCRの文字は保存前に伏字になっている。 */
 function markedSecret(text: string): string | undefined {
@@ -501,7 +506,7 @@ async function sameSize(path: string, size: { width: number; height: number }) {
 
 function boxFilter(boxes: NBox[], width: number, height: number, pad: number) {
   // 塗る領域は件数で打ち切らない（秘密の入力欄が末尾にあっても塗る）。重なりの多い場合は外接矩形にまとめる
-  if (boxes.length > 200) {
+  if (boxes.length > SECRET_LAYOUT.maxPaintBoxes) {
     const x0 = Math.min(...boxes.map((b) => b.x)); const y0 = Math.min(...boxes.map((b) => b.y));
     const x1 = Math.max(...boxes.map((b) => b.x + b.w)); const y1 = Math.max(...boxes.map((b) => b.y + b.h));
     boxes = [{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }];
@@ -562,7 +567,7 @@ export function applyNavigation(steps: Step[], navigation: readonly NavigationEn
     const step = result[index]!;
     if (!step.span || step.action === 'navigate') continue;
     const next = result.slice(index + 1).find((entry) => entry.span)?.span;
-    const end = next ? next.startUs : step.span.endUs + 3_000_000;
+    const end = next ? next.startUs : step.span.endUs + ASSEMBLY.navigationAfterUs;
     const before = urlAt(navigation, step.span.startUs);
     const after = urlAt(navigation, end);
     if (!after || after === before) continue;
@@ -582,7 +587,7 @@ export function applyNavigation(steps: Step[], navigation: readonly NavigationEn
 
 /** 画面の上端（アドレスバー）に写ったURLらしい文字。録画の解像度やウィンドウの範囲によっては読めない。 */
 export function addressBarUrl(lines: readonly OcrLine[]): string | null {
-  for (const line of [...lines].filter((entry) => entry.box[1] < 0.1).sort((a, b) => a.box[1] - b.box[1])) {
+  for (const line of [...lines].filter((entry) => entry.box[1] < GEOMETRY.addressBarMaxY).sort((a, b) => a.box[1] - b.box[1])) {
     const text = line.text.normalize('NFKC').trim();
     const match = /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(\/\S*)?$/i.exec(text);
     if (!match) continue;
@@ -605,9 +610,9 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
 
   let transitions = sample.transitions.filter((transition) => !transition.scroll);
   if (transitions.length < sample.transitions.length) notices.push('スクロールだけの画面変化 ' + (sample.transitions.length - transitions.length) + ' 件は手順に含めませんでした。');
-  if (transitions.length > 300) {
-    notices.push('画面の変化が300件を超えたため、先頭の300件だけを手順にしました。');
-    transitions = transitions.slice(0, 300);
+  if (transitions.length > ASSEMBLY.maxTransitions) {
+    notices.push('画面の変化が' + ASSEMBLY.maxTransitions + '件を超えたため、先頭の' + ASSEMBLY.maxTransitions + '件だけを手順にしました。');
+    transitions = transitions.slice(0, ASSEMBLY.maxTransitions);
   }
   const temporary: string[] = [];
   const evidence: StoredEvidence[] = [];
@@ -709,13 +714,13 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       const region = toUnit(transition.changed.length ? union(transition.changed) : { x: 0, y: 0, width: sample.width, height: sample.height });
       const [beforeLines, afterLines] = [pair[0].lines, pair[1].lines];
       const context: Context = {
-        transition, region, core: shrink(region, 8 / sample.width, 8 / sample.height), aspect, before: beforeLines, after: afterLines, first: index === 0,
+        transition, region, core: shrink(region, GEOMETRY.coreInsetPx / sample.width, GEOMETRY.coreInsetPx / sample.height), aspect, before: beforeLines, after: afterLines, first: index === 0,
         click: transition.clickAt ? { x: clamp(transition.clickAt.x / sample.width), y: clamp(transition.clickAt.y / sample.height) } : null,
-        narration: segments.filter((s) => s.endUs > transition.startUs - 8_000_000 && s.startUs < transition.endUs + 4_000_000),
+        narration: segments.filter((s) => s.endUs > transition.startUs - ASSEMBLY.narrationBeforeUs && s.startUs < transition.endUs + ASSEMBLY.narrationAfterUs),
       };
       const step = inferByRules(context, names, redactor);
       if (!step) { dropped++; continue; }
-      if (step.value?.kind === 'secret') for (const shot of pair) shot.paint.push({ ...region, x: region.x - 0.004, y: region.y - 0.004, w: region.w + 0.008, h: region.h + 0.008 });
+      if (step.value?.kind === 'secret') for (const shot of pair) shot.paint.push({ ...region, x: region.x - SECRET_LAYOUT.paintMargin, y: region.y - SECRET_LAYOUT.paintMargin, w: region.w + 2 * SECRET_LAYOUT.paintMargin, h: region.h + 2 * SECRET_LAYOUT.paintMargin });
       drafts.push({ context, step, pair, index });
     }
     if (dropped) notices.push('操作として説明できない画面変化 ' + dropped + ' 件を手順に含めませんでした。');
@@ -725,7 +730,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     const records = new Map<Shot, StoredEvidence>();
     for (const shot of flat) {
       if (!keep.has(shot) || hideImages) continue;
-      const paint = boxFilter(shot.paint, imageSize.width, imageSize.height, 4);
+      const paint = boxFilter(shot.paint, imageSize.width, imageSize.height, SECRET_LAYOUT.paintPadPx);
       if (shot.reused) {
         // 以前の画像に、今回の照合で塗るべき領域がなければそのまま使う。あれば塗り直した新しい画像にする
         if (!paint) { records.set(shot, shot.reused); continue; }
@@ -754,21 +759,22 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
           for (const draft of targets) {
             const { context, pair, index } = draft;
             const [width, height] = [imageSize.width, imageSize.height];
-            const outline = (box: NBox, color: string, thickness: number | 'fill') => `drawbox=x=${Math.floor(box.x * width)}:y=${Math.floor(box.y * height)}:w=${Math.max(2, Math.ceil(box.w * width))}:h=${Math.max(2, Math.ceil(box.h * height))}:color=${color}:t=${thickness}`;
-            const marks = [outline(context.region, 'red', 4), ...(context.click ? [
-              outline({ x: context.click.x - 0.012, y: context.click.y - 0.0015, w: 0.024, h: 0.003 }, 'red', 'fill'),
-              outline({ x: context.click.x - 0.0008, y: context.click.y - 0.02, w: 0.0016, h: 0.04 }, 'red', 'fill')] : [])].join(',');
+            const outline = (box: NBox, color: string, thickness: number | 'fill') => `drawbox=x=${Math.floor(box.x * width)}:y=${Math.floor(box.y * height)}:w=${Math.max(MODEL_INPUT.minOutlinePx, Math.ceil(box.w * width))}:h=${Math.max(MODEL_INPUT.minOutlinePx, Math.ceil(box.h * height))}:color=${color}:t=${thickness}`;
+            const { crossHalfWidth, crossHalfThickness, crossVerticalHalfWidth, crossVerticalHalfHeight } = MODEL_INPUT;
+            const marks = [outline(context.region, 'red', MODEL_INPUT.regionOutlinePx), ...(context.click ? [
+              outline({ x: context.click.x - crossHalfWidth, y: context.click.y - crossHalfThickness, w: 2 * crossHalfWidth, h: 2 * crossHalfThickness }, 'red', 'fill'),
+              outline({ x: context.click.x - crossVerticalHalfWidth, y: context.click.y - crossVerticalHalfHeight, w: 2 * crossVerticalHalfWidth, h: 2 * crossVerticalHalfHeight }, 'red', 'fill')] : [])].join(',');
             const paths: string[] = [];
             for (const shot of pair) {
               const out = prefix + '-step-' + String(index + 1).padStart(3, '0') + '-' + shot.side + '.model.png';
               temporary.push(out);
-              await ffmpegImage(config, containedPath(directory, records.get(shot)!.path), marks + ",scale='min(1280,iw)':-2", containedPath(directory, out), signal);
+              await ffmpegImage(config, containedPath(directory, records.get(shot)!.path), marks + ",scale='min(" + MODEL_INPUT.maxImageWidthPx + ",iw)':-2", containedPath(directory, out), signal);
               paths.push(containedPath(directory, out));
             }
-            const near = [...context.before, ...context.after].filter((line) => meets(lineBox(line), context.region, 0.08)
-              || context.click !== null && Math.hypot((line.box[0] - context.click.x) * aspect, line.box[1] - context.click.y) < 0.15);
-            requests.push({ before: paths[0], after: paths[1], ocr: [...new Set(near.map((line) => line.text.slice(0, 100)))].slice(0, 24),
-              narration: context.narration.map((s) => s.text.slice(0, 300)).slice(0, 6) });
+            const near = [...context.before, ...context.after].filter((line) => meets(lineBox(line), context.region, MODEL_INPUT.nearRegionMargin)
+              || context.click !== null && Math.hypot((line.box[0] - context.click.x) * aspect, line.box[1] - context.click.y) < MODEL_INPUT.nearClickDistance);
+            requests.push({ before: paths[0], after: paths[1], ocr: [...new Set(near.map((line) => line.text.slice(0, MODEL_INPUT.maxOcrChars)))].slice(0, MODEL_INPUT.maxOcrLines),
+              narration: context.narration.map((s) => s.text.slice(0, MODEL_INPUT.maxNarrationChars)).slice(0, MODEL_INPUT.maxNarrations) });
           }
           const results = await localModel(config, 'screen-step', config.visionModel, { requests }, signal);
           if (!Array.isArray(results) || results.length !== targets.length) throw new Problem(502, '操作推定の応答形式が一致しません。');
@@ -790,12 +796,12 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     // --- ステップとシナリオ ---
     // 接続先は操作を許す範囲なので、ページ本文に書かれたURLからは作らない。画面の上端（アドレスバー）に写ったものだけを候補にする
     const origins = new Set<string>();
-    for (const line of flat.flatMap((shot) => shot.lines).filter((entry) => entry.box[1] < 0.1)) {
+    for (const line of flat.flatMap((shot) => shot.lines).filter((entry) => entry.box[1] < GEOMETRY.addressBarMaxY)) {
       for (const match of line.text.normalize('NFKC').matchAll(/https?:\/\/[^\s/?#"'<>()（）、。]+/gi)) {
         try { origins.add(new URL(match[0]).origin); } catch { /* 読み取りの誤りは無視する */ }
       }
     }
-    const originList = [...origins].filter((origin) => /^https?:\/\/[^/\s?#]+$/.test(origin) && origin.length <= 200).slice(0, 10);
+    const originList = [...origins].filter((origin) => /^https?:\/\/[^/\s?#]+$/.test(origin) && origin.length <= 200).slice(0, ASSEMBLY.maxOrigins);
     const assemble = (draft: Draft, content: Draft['step']): Step | null => {
       const { context, pair } = draft;
       const [before, after] = pair.map((shot) => records.get(shot)?.id);
@@ -818,7 +824,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
         let target = modelled.target;
         if (target) {
           const wanted = norm(target.name ?? target.text ?? target.label ?? '');
-          const line = wanted ? [...context.before, ...context.after].find((entry) => norm(entry.text).length >= 2
+          const line = wanted ? [...context.before, ...context.after].find((entry) => norm(entry.text).length >= ASSEMBLY.modelTargetMinChars
             && (norm(entry.text).includes(wanted) || wanted.includes(norm(entry.text)))) : undefined;
           target = { ...target, box: line ? tuple(lineBox(line)) : tuple(context.region) };
         }
@@ -829,7 +835,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       const last = steps.at(-1);
       // 押してから少し遅れて画面が切り替わった（クリックの効果）。切り替えの待ちは押した操作に含める
       if (step && last && step.action === 'wait' && last.action === 'click' && last.span && step.span
-        && step.span.startUs - last.span.endUs <= 2_500_000) {
+        && step.span.startUs - last.span.endUs <= ASSEMBLY.clickWaitGapUs) {
         steps[steps.length - 1] = {
           ...last, span: { startUs: last.span.startUs, endUs: step.span.endUs },
           expect: step.expect.length ? step.expect : last.expect,
@@ -844,9 +850,9 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       const fieldName = (target: Target | undefined) => norm(target?.placeholder ?? target?.label ?? target?.name ?? target?.text ?? '');
       const sameField = !fieldName(last?.target) || fieldName(last?.target) === fieldName(step?.target);
       if (step && last && step.action === 'fill' && last.action === 'click' && sameField && clickBox && fillBox && last.span && step.span
-        && step.span.startUs - last.span.endUs <= 1_500_000
-        && clickBox[0] + clickBox[2] / 2 >= fillBox[0] - 0.05 && clickBox[0] + clickBox[2] / 2 <= fillBox[0] + fillBox[2] + 0.05
-        && clickBox[1] + clickBox[3] / 2 >= fillBox[1] - 0.05 && clickBox[1] + clickBox[3] / 2 <= fillBox[1] + fillBox[3] + 0.05) {
+        && step.span.startUs - last.span.endUs <= ASSEMBLY.fieldClickGapUs
+        && clickBox[0] + clickBox[2] / 2 >= fillBox[0] - ASSEMBLY.fieldMargin && clickBox[0] + clickBox[2] / 2 <= fillBox[0] + fillBox[2] + ASSEMBLY.fieldMargin
+        && clickBox[1] + clickBox[3] / 2 >= fillBox[1] - ASSEMBLY.fieldMargin && clickBox[1] + clickBox[3] / 2 <= fillBox[1] + fillBox[3] + ASSEMBLY.fieldMargin) {
         steps[steps.length - 1] = { ...step, id: last.id, span: { startUs: last.span.startUs, endUs: step.span.endUs },
           evidence: { ...(last.evidence.before ? { before: last.evidence.before } : {}), ...(step.evidence.after ? { after: step.evidence.after } : {}) },
           segmentIds: [...new Set([...last.segmentIds, ...step.segmentIds])].slice(0, 20) };
@@ -857,9 +863,9 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       const lastBox = last?.target?.box;
       if (step && last && step.action === 'click' && last.action === 'fill' && box && lastBox && last.span && step.span
         && !(step.target!.role || step.target!.name || step.target!.label || step.target!.text || step.target!.placeholder || step.target!.testId)
-        && step.span.startUs - last.span.endUs <= 1_500_000
-        && box[0] + box[2] / 2 >= lastBox[0] - 0.05 && box[0] + box[2] / 2 <= lastBox[0] + lastBox[2] + 0.05
-        && box[1] + box[3] / 2 >= lastBox[1] - 0.05 && box[1] + box[3] / 2 <= lastBox[1] + lastBox[3] + 0.05) {
+        && step.span.startUs - last.span.endUs <= ASSEMBLY.suggestClickGapUs
+        && box[0] + box[2] / 2 >= lastBox[0] - ASSEMBLY.suggestMargin && box[0] + box[2] / 2 <= lastBox[0] + lastBox[2] + ASSEMBLY.suggestMargin
+        && box[1] + box[3] / 2 >= lastBox[1] - ASSEMBLY.suggestMargin && box[1] + box[3] / 2 <= lastBox[1] + lastBox[3] + ASSEMBLY.suggestMargin) {
         steps[steps.length - 1] = { ...last, span: { startUs: last.span.startUs, endUs: step.span.endUs } };
         continue;
       }
@@ -886,8 +892,8 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     steps.splice(0, steps.length, ...applied.steps);
     // URLの記録があれば、接続先は記録から作る（文字の読み取りより確か）。接続先は操作を許す範囲なので、増やしたことを人に確認する
     if (applied.origins.length) {
-      originList.splice(0, originList.length, ...applied.origins.slice(0, 10));
-      if (applied.origins.length > 10) notices.push('URLの記録の接続先が10件を超えたため、先頭の10件だけを接続先にしました。');
+      originList.splice(0, originList.length, ...applied.origins.slice(0, ASSEMBLY.maxOrigins));
+      if (applied.origins.length > ASSEMBLY.maxOrigins) notices.push('URLの記録の接続先が' + ASSEMBLY.maxOrigins + '件を超えたため、先頭の' + ASSEMBLY.maxOrigins + '件だけを接続先にしました。');
     }
     const firstLines = drafts[0] ? [...drafts[0].context.before, ...drafts[0].context.after] : [];
     const seen = applied.startUrl ? null : addressBarUrl(firstLines);
@@ -898,7 +904,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     const questions: string[] = [];
     if (!originList.length) questions.push('接続先（origins）を設定してください。');
     if (applied.origins.length > 1) {
-      questions.push(('URLの記録から接続先を ' + Math.min(10, applied.origins.length) + ' 件設定しました（' + originList.join('、')
+      questions.push(('URLの記録から接続先を ' + Math.min(ASSEMBLY.maxOrigins, applied.origins.length) + ' 件設定しました（' + originList.join('、')
         + '）。ログインや決済の外部サービスなど、検証で操作を許してよい接続先だけが残っているか確認してください。').slice(0, 500));
     }
     if (secrets.some((name) => !registered.includes(name))) {

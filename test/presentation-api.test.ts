@@ -8,10 +8,11 @@ import { createApi } from '../src/api.js';
 import { Problem } from '../src/config.js';
 import type { MediaInfo, Segment } from '../src/contracts.js';
 import type {
-  PresentationItem, PresentationRevision, RenderJob, Scene,
+  PresentationItem, PresentationOp, PresentationRevision, RenderJob, Scene,
 } from '../src/presentation/contracts.js';
 import { defaultDeps, renderDir } from '../src/presentation/job.js';
 import { registerPresentationRoutes } from '../src/presentation/api.js';
+import { run } from '../src/process.js';
 import { Store } from '../src/store.js';
 import { MemoryVault } from '../src/vault.js';
 import { temporary, testConfig } from './fixtures.js';
@@ -222,6 +223,38 @@ test('human confirmation is for reviewers, and approval explains what is missing
     assert.match(refused.json().error, /^承認できません。/);
     assert.equal((await s.call('editor', 'GET', '/api/presentations/' + item.id)).json().item.status, 'draft');
   }
+});
+
+test('語りの編集で自動字幕が更新され、手で直した字幕は保護される。字幕を消すと再生成するまで承認できない', async (t) => {
+  const s = await setup(t);
+  const item = await s.created();
+  const url = '/api/presentations/' + item.id;
+  const sceneId = scenesOf(item).find((scene) => scene.narration?.kind === 'tts')!.id;
+  const edit = async (...ops: PresentationOp[]) => {
+    const response = await s.call('editor', 'POST', url + '/ops', { base: s.store.presentation(item.id).draftId, ops });
+    assert.equal(response.statusCode, 200, response.payload);
+    return response.json() as PresentationItem;
+  };
+  const captions = (current: PresentationItem) => scenesOf(current).find((scene) => scene.id === sceneId)!.captions;
+  const spoken = await edit({ op: 'setNarration', sceneId, narration: { kind: 'tts', text: '番号を確認。記録。', origin: 'edited' } });
+  assert.deepEqual(captions(spoken).map((caption) => caption.text), ['番号を確認。', '記録。']);
+  const manual = await edit(
+    { op: 'setCaption', sceneId, caption: { ...captions(spoken)[0]!, text: '番号を見る。' } },
+    { op: 'setNarration', sceneId, narration: { kind: 'tts', text: '日付を確認。', origin: 'edited' } },
+  );
+  assert.equal(captions(manual)[0]!.text, '番号を見る。');
+  const detail = (await s.call('editor', 'GET', url)).json();
+  assert.equal(detail.gate.warnings.find((issue: { code: string }) => issue.code === 'captions-narration-mismatch').sceneId, sceneId);
+
+  const empty = await edit(...captions(manual).map(({ id }) => ({ op: 'removeCaption' as const, sceneId, captionId: id })));
+  const rejected = await approve(s, empty);
+  assert.equal(rejected.statusCode, 422);
+  assert.match(rejected.json().error, /captions-missing/);
+  assert.equal((await s.call('editor', 'POST', url + '/renders', { audience: 'review' })).statusCode, 202);
+  const repaired = await edit({ op: 'syncCaptions', sceneId });
+  assert.deepEqual(captions(repaired).map((caption) => caption.text), ['日付を確認。']);
+  const approved = await approve(s, repaired);
+  assert.equal(approved.statusCode, 200, approved.payload);
 });
 
 test('an approved presentation is visible to viewers, and a newer knowledge version blocks approving the draft', async (t) => {
@@ -441,7 +474,14 @@ test('an approved package re-checks the publication conditions, including the OC
   const item = await s.created();
   assert.equal((await approve(s, item)).statusCode, 200);
   const render = await finishedRender(s, item.id, 'approved', ['ocr:clean']);
-  assert.equal((await s.call('viewer', 'GET', '/api/renders/' + render.id + '/package')).statusCode, 200);
+  const response = await s.call('viewer', 'GET', '/api/renders/' + render.id + '/package');
+  assert.equal(response.statusCode, 200);
+  const archive = join(s.temp.path, 'published.zip');
+  await writeFile(archive, response.rawPayload);
+  const index = (await run('unzip', ['-p', archive, 'index.html'])).stdout.toString();
+  assert.match(index, /<track\b[^>]*src="captions\.vtt"/);
+  assert.doesNotMatch(index, /<track\b[^>]*\bdefault\b/i, '焼き込み字幕と二重に表示しない');
+  assert.match((await run('unzip', ['-p', archive, 'captions.vtt'])).stdout.toString(), /^WEBVTT[\s\S]+字幕/);
   // 出力の直前に秘密情報が本文に見つかれば、公開の条件を満たさないとして409。
   s.store.putSecret(s.project.id, 'owner', 'DB_PASSWORD', { kind: 'secret', description: '', origins: [], passwordOnly: false });
   await s.vault.set(s.project.id, 'DB_PASSWORD', item.draft.body.title);

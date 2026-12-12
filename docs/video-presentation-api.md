@@ -19,6 +19,14 @@
 | 言い換え候補 | `POST /api/presentations/:id/rewrite`。`{ sceneId }` で `{ text, problems: string[] }`（保存しない。採用は `setNarration` で `origin: 'model'`、人が編集すれば `edited`）。テキスト生成モデルがなければ503 | editor |
 | 下書きの再生成 | `POST /api/presentations/:id/redraft`。`{ base }` で、出典の知識の現在の公開版から下書きを作り直した版を保存する | editor |
 
+### 字幕の部分更新
+
+`setNarration` で合成音声の語りを保存すると、字幕がない場合は字幕を作成します。変更前の語りから生成した字幕とID・文・表示時刻が一致する場合も、新しい語りに合わせて更新します。`patchScene` で語りや尺を変えた場合も自動生成の字幕を更新します。`captions` を明示した更新や本文全体の保存では、指定された字幕を優先します。
+
+`{ "op": "syncCaptions", "sceneId": "対象の場面ID" }` は、その場面の字幕を合成音声の文から作り直し、現在の尺に割り振ります。手編集した字幕も置き換わります。原音または語りのない場面では400を返します。
+
+検査では、語りがある場面の字幕欠落（`captions-missing`）と表示する文字のない字幕（`caption-empty`）をエラーにします。合成音声と字幕の文の違い（`captions-narration-mismatch`）は警告です。比較には表示順に連結した字幕を使い、空白や改行を無視します。
+
 ## 描画
 
 | 操作 | パスと入出力 | 権限 |

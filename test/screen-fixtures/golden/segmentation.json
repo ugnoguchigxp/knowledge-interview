@@ -1,0 +1,673 @@
+{
+  "stable states, click position, typing merge and cursor-only frames": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 1250000,
+        "firstUs": 0,
+        "lastUs": 1000000
+      },
+      {
+        "startUs": 1250000,
+        "endUs": 2000000,
+        "firstUs": 1250000,
+        "lastUs": 1750000
+      },
+      {
+        "startUs": 2000000,
+        "endUs": 2750000,
+        "firstUs": 2000000,
+        "lastUs": 2500000
+      },
+      {
+        "startUs": 2750000,
+        "endUs": 3500000,
+        "firstUs": 2750000,
+        "lastUs": 3250000
+      },
+      {
+        "startUs": 3500000,
+        "endUs": 4000000,
+        "firstUs": 3500000,
+        "lastUs": 4000000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 1250000,
+        "endUs": 1250000,
+        "beforeUs": 1000000,
+        "afterUs": 1250000,
+        "changed": [
+          {
+            "x": 100,
+            "y": 100,
+            "width": 300,
+            "height": 200
+          }
+        ],
+        "clickAt": {
+          "x": 52,
+          "y": 62
+        },
+        "typing": false,
+        "scroll": false
+      },
+      {
+        "startUs": 2000000,
+        "endUs": 3500000,
+        "beforeUs": 1750000,
+        "afterUs": 3500000,
+        "changed": [
+          {
+            "x": 40,
+            "y": 400,
+            "width": 48,
+            "height": 32
+          }
+        ],
+        "clickAt": null,
+        "typing": true,
+        "scroll": false
+      }
+    ]
+  },
+  "a change that does not settle is not a state": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 500000,
+        "firstUs": 0,
+        "lastUs": 250000
+      },
+      {
+        "startUs": 1000000,
+        "endUs": 1500000,
+        "firstUs": 1000000,
+        "lastUs": 1500000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 500000,
+        "endUs": 1000000,
+        "beforeUs": 250000,
+        "afterUs": 1000000,
+        "changed": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 100,
+            "height": 100
+          },
+          {
+            "x": 300,
+            "y": 0,
+            "width": 100,
+            "height": 100
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "sparse frames are stable": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 5000000,
+        "firstUs": 0,
+        "lastUs": 0
+      },
+      {
+        "startUs": 5000000,
+        "endUs": 9000000,
+        "firstUs": 5000000,
+        "lastUs": 9000000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 5000000,
+        "endUs": 5000000,
+        "beforeUs": 0,
+        "afterUs": 5000000,
+        "changed": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 100,
+            "height": 100
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "periodic spinner changes are ignored": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 4000000,
+        "firstUs": 0,
+        "lastUs": 4000000
+      }
+    ],
+    "transitions": []
+  },
+  "text that keeps growing is not ignored": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 750000,
+        "firstUs": 0,
+        "lastUs": 500000
+      },
+      {
+        "startUs": 750000,
+        "endUs": 1250000,
+        "firstUs": 750000,
+        "lastUs": 1000000
+      },
+      {
+        "startUs": 1250000,
+        "endUs": 1750000,
+        "firstUs": 1250000,
+        "lastUs": 1500000
+      },
+      {
+        "startUs": 1750000,
+        "endUs": 2250000,
+        "firstUs": 1750000,
+        "lastUs": 2000000
+      },
+      {
+        "startUs": 2250000,
+        "endUs": 2750000,
+        "firstUs": 2250000,
+        "lastUs": 2500000
+      },
+      {
+        "startUs": 2750000,
+        "endUs": 3250000,
+        "firstUs": 2750000,
+        "lastUs": 3000000
+      },
+      {
+        "startUs": 3250000,
+        "endUs": 3750000,
+        "firstUs": 3250000,
+        "lastUs": 3750000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 750000,
+        "endUs": 3250000,
+        "beforeUs": 500000,
+        "afterUs": 3250000,
+        "changed": [
+          {
+            "x": 200,
+            "y": 200,
+            "width": 32,
+            "height": 32
+          }
+        ],
+        "clickAt": null,
+        "typing": true,
+        "scroll": false
+      }
+    ]
+  },
+  "scroll transitions are flagged and not merged with typing": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 500000,
+        "firstUs": 0,
+        "lastUs": 250000
+      },
+      {
+        "startUs": 500000,
+        "endUs": 1000000,
+        "firstUs": 500000,
+        "lastUs": 1000000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 500000,
+        "endUs": 500000,
+        "beforeUs": 250000,
+        "afterUs": 500000,
+        "changed": [
+          {
+            "x": 600,
+            "y": 20,
+            "width": 160,
+            "height": 480
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": true
+      }
+    ]
+  },
+  "focus change merges with typing, settle change merges with the click": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 1000000,
+        "firstUs": 0,
+        "lastUs": 750000
+      },
+      {
+        "startUs": 1000000,
+        "endUs": 1750000,
+        "firstUs": 1000000,
+        "lastUs": 1500000
+      },
+      {
+        "startUs": 2000000,
+        "endUs": 3000000,
+        "firstUs": 2000000,
+        "lastUs": 2750000
+      },
+      {
+        "startUs": 3000000,
+        "endUs": 3750000,
+        "firstUs": 3000000,
+        "lastUs": 3500000
+      },
+      {
+        "startUs": 3750000,
+        "endUs": 4250000,
+        "firstUs": 3750000,
+        "lastUs": 4250000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 1000000,
+        "endUs": 2000000,
+        "beforeUs": 750000,
+        "afterUs": 2000000,
+        "changed": [
+          {
+            "x": 100,
+            "y": 100,
+            "width": 300,
+            "height": 48
+          }
+        ],
+        "clickAt": {
+          "x": 202,
+          "y": 112
+        },
+        "typing": true,
+        "scroll": false
+      },
+      {
+        "startUs": 3000000,
+        "endUs": 3750000,
+        "beforeUs": 2750000,
+        "afterUs": 3750000,
+        "changed": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 400,
+            "height": 400
+          }
+        ],
+        "clickAt": {
+          "x": 502,
+          "y": 302
+        },
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "moving region (playing video) is excluded and a hover before the click keeps the click position": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 500000,
+        "firstUs": 0,
+        "lastUs": 250000
+      },
+      {
+        "startUs": 1250000,
+        "endUs": 3500000,
+        "firstUs": 1250000,
+        "lastUs": 3250000
+      },
+      {
+        "startUs": 4000000,
+        "endUs": 6500000,
+        "firstUs": 4000000,
+        "lastUs": 6500000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 500000,
+        "endUs": 1250000,
+        "beforeUs": 250000,
+        "afterUs": 1250000,
+        "changed": [
+          {
+            "x": 64,
+            "y": 96,
+            "width": 384,
+            "height": 224
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      },
+      {
+        "startUs": 3500000,
+        "endUs": 4000000,
+        "beforeUs": 3250000,
+        "afterUs": 4000000,
+        "changed": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 540
+          }
+        ],
+        "clickAt": {
+          "x": 552,
+          "y": 343
+        },
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "blinking marker with irregular intervals is not typing and not the cursor": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 6500000,
+        "firstUs": 0,
+        "lastUs": 6250000
+      },
+      {
+        "startUs": 6500000,
+        "endUs": 7000000,
+        "firstUs": 6500000,
+        "lastUs": 7000000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 6500000,
+        "endUs": 6500000,
+        "beforeUs": 6250000,
+        "afterUs": 6500000,
+        "changed": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 540
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "small changes while the cursor moves away are not typing": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 750000,
+        "firstUs": 0,
+        "lastUs": 500000
+      },
+      {
+        "startUs": 1000000,
+        "endUs": 1750000,
+        "firstUs": 1000000,
+        "lastUs": 1750000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 750000,
+        "endUs": 1000000,
+        "beforeUs": 500000,
+        "afterUs": 1000000,
+        "changed": [
+          {
+            "x": 528,
+            "y": 16,
+            "width": 48,
+            "height": 64
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "pressing the same toggle several times is not mistaken for a blinking marker": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 1000000,
+        "firstUs": 0,
+        "lastUs": 750000
+      },
+      {
+        "startUs": 1000000,
+        "endUs": 1750000,
+        "firstUs": 1000000,
+        "lastUs": 1500000
+      },
+      {
+        "startUs": 1750000,
+        "endUs": 2500000,
+        "firstUs": 1750000,
+        "lastUs": 2250000
+      },
+      {
+        "startUs": 2500000,
+        "endUs": 3250000,
+        "firstUs": 2500000,
+        "lastUs": 3000000
+      },
+      {
+        "startUs": 3250000,
+        "endUs": 3750000,
+        "firstUs": 3250000,
+        "lastUs": 3750000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 1000000,
+        "endUs": 3250000,
+        "beforeUs": 750000,
+        "afterUs": 3250000,
+        "changed": [
+          {
+            "x": 400,
+            "y": 200,
+            "width": 16,
+            "height": 16
+          }
+        ],
+        "clickAt": {
+          "x": 400,
+          "y": 200
+        },
+        "typing": true,
+        "scroll": false
+      }
+    ]
+  },
+  "a lone small change at the place the cursor later moves from is the cursor appearing": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 1750000,
+        "firstUs": 0,
+        "lastUs": 1750000
+      }
+    ],
+    "transitions": []
+  },
+  "stableMs option shortens the settle time": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 250000,
+        "firstUs": 0,
+        "lastUs": 0
+      },
+      {
+        "startUs": 250000,
+        "endUs": 750000,
+        "firstUs": 250000,
+        "lastUs": 500000
+      },
+      {
+        "startUs": 750000,
+        "endUs": 1250000,
+        "firstUs": 750000,
+        "lastUs": 1250000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 250000,
+        "endUs": 250000,
+        "beforeUs": 0,
+        "afterUs": 250000,
+        "changed": [
+          {
+            "x": 100,
+            "y": 100,
+            "width": 300,
+            "height": 200
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      },
+      {
+        "startUs": 750000,
+        "endUs": 750000,
+        "beforeUs": 500000,
+        "afterUs": 750000,
+        "changed": [
+          {
+            "x": 500,
+            "y": 100,
+            "width": 100,
+            "height": 100
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "default settle time ignores a change that lasts one frame only": {
+    "states": [
+      {
+        "startUs": 250000,
+        "endUs": 750000,
+        "firstUs": 250000,
+        "lastUs": 500000
+      },
+      {
+        "startUs": 750000,
+        "endUs": 1250000,
+        "firstUs": 750000,
+        "lastUs": 1250000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 750000,
+        "endUs": 750000,
+        "beforeUs": 500000,
+        "afterUs": 750000,
+        "changed": [
+          {
+            "x": 500,
+            "y": 100,
+            "width": 100,
+            "height": 100
+          }
+        ],
+        "clickAt": null,
+        "typing": false,
+        "scroll": false
+      }
+    ]
+  },
+  "a small change at the same click position is part of the click": {
+    "states": [
+      {
+        "startUs": 0,
+        "endUs": 1000000,
+        "firstUs": 0,
+        "lastUs": 750000
+      },
+      {
+        "startUs": 1000000,
+        "endUs": 1750000,
+        "firstUs": 1000000,
+        "lastUs": 1500000
+      },
+      {
+        "startUs": 1750000,
+        "endUs": 2250000,
+        "firstUs": 1750000,
+        "lastUs": 2250000
+      }
+    ],
+    "transitions": [
+      {
+        "startUs": 1000000,
+        "endUs": 1750000,
+        "beforeUs": 750000,
+        "afterUs": 1750000,
+        "changed": [
+          {
+            "x": 300,
+            "y": 300,
+            "width": 48,
+            "height": 32
+          }
+        ],
+        "clickAt": {
+          "x": 302,
+          "y": 302
+        },
+        "typing": true,
+        "scroll": false
+      }
+    ]
+  }
+}

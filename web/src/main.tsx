@@ -65,18 +65,19 @@ function App() {
   else page = <Projects projects={projects?.value} error={projects?.error} run={run} refresh={bump} />;
 
   return <>
+    {/* biome-ignore lint/a11y/useValidAnchor: スキップリンクはリンクとして読み上げる必要がある。href="#main" をそのまま辿るとハッシュ経路が変わるため、クリックを横取りして main にフォーカスする */}
     <a className="skip" href="#main" onClick={(event) => { event.preventDefault(); document.getElementById('main')?.focus(); }}>作業領域へ移動</a>
     <header className="topbar">
       <div className="top-inner">
-        <a className="brand" href="#"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+        <a className="brand" href="#projects"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
           Knowledge <span>Interview</span></a>
         {session && <nav aria-label="メイン">
-          <a href="#" aria-current={route.screen === 'search' ? undefined : 'page'}>プロジェクト</a>
+          <a href="#projects" aria-current={route.screen === 'search' ? undefined : 'page'}>プロジェクト</a>
           <a href="#search" aria-current={route.screen === 'search' ? 'page' : undefined}>横断検索</a>
         </nav>}
         {session && <span className="session">
           <span className="user-dot" />{session.actor === 'local' ? 'ローカル' : session.actor}
-          {session.actor !== 'local' && <button className="link" onClick={() => void run(async () => {
+          {session.actor !== 'local' && <button type="button" className="link" onClick={() => void run(async () => {
             await send('/api/session', 'DELETE'); setSession(null);
           })}>ログアウト</button>}
         </span>}
@@ -101,7 +102,7 @@ function Login({ run, onLogin }: { run: Run; onLogin: (session: { actor: string 
       void run(async () => onLogin(await send('/api/session', 'POST', { token })));
     }}>
       <label>アクセス鍵<input name="token" type="password" minLength={24} autoComplete="current-password" required /></label>
-      <button className="primary">ログイン</button>
+      <button type="submit" className="primary">ログイン</button>
     </form>
   </section>;
 }
@@ -127,7 +128,7 @@ function Projects({ projects, error, run, refresh }: { projects?: Project[]; err
   return <>
     <div className="page-heading">
       <div><h1>プロジェクト</h1><p>記録を取り込み、根拠を確認しながら現場の知識をまとめます。</p></div>
-      <button className="primary" onClick={() => setCreating(!creating)} aria-expanded={creating}>
+      <button type="button" className="primary" onClick={() => setCreating(!creating)} aria-expanded={creating}>
         {creating ? '閉じる' : '＋ 新規プロジェクト'}
       </button>
     </div>
@@ -135,13 +136,14 @@ function Projects({ projects, error, run, refresh }: { projects?: Project[]; err
       <h2>プロジェクトを作成</h2>
       <form onSubmit={create} className="stack">
         <div className="fields">
+          {/* biome-ignore lint/a11y/noAutofocus: プロジェクト作成フォームを開いた直後に最初の入力欄へ移動するための意図的なフォーカス */}
           <label>プロジェクト名<input autoFocus name="name" maxLength={150} required /></label>
           <label>設備<input name="equipment" maxLength={200} /></label>
           <label>工場・拠点<input name="site" maxLength={200} /></label>
           <label>工程<input name="process" maxLength={200} /></label>
           <label>タグ<input name="tags" maxLength={500} placeholder="保全、引継ぎ" /></label>
         </div>
-        <button className="primary">作成</button>
+        <button type="submit" className="primary">作成</button>
       </form>
     </section>}
     {error && <p role="alert">{error}</p>}
@@ -178,15 +180,16 @@ function ProjectPage({ project, capabilities, run, refresh }: {
   const [assetsVersion, setAssetsVersion] = useState(0);
   const assets = useRemote<Asset[]>(projectUrl(project.id) + '/assets', assetsVersion);
   return <>
-    <div className="breadcrumb"><a href="#">プロジェクト</a><span aria-hidden="true">/</span><span>{project.name}</span></div>
+    <div className="breadcrumb"><a href="#projects">プロジェクト</a><span aria-hidden="true">/</span><span>{project.name}</span></div>
     <div className="page-heading"><div><h1>{project.name}</h1>
       <p>{[project.site, project.equipment, project.process].filter(Boolean).join(' / ')}</p></div></div>
-    <div className="tabs" aria-label="プロジェクトの操作">
-      <button aria-pressed={tab === 'assets'} onClick={() => setTab('assets')}>素材</button>
-      <button aria-pressed={tab === 'presentations'} onClick={() => setTab('presentations')}>解説動画</button>
-      {canEdit(project.role) && <button aria-pressed={tab === 'people'} onClick={() => setTab('people')}>参加者</button>}
-      {canEdit(project.role) && <button aria-pressed={tab === 'terms'} onClick={() => setTab('terms')}>用語辞書</button>}
-      {project.role === 'owner' && <button aria-pressed={tab === 'settings'} onClick={() => setTab('settings')}>権限と設定</button>}
+    {/* biome-ignore lint/a11y/useSemanticElements: fieldset は既定の枠線・余白・最小幅がタブ列のレイアウトを崩すため、div の group にしている */}
+    <div className="tabs" role="group" aria-label="プロジェクトの操作">
+      <button type="button" aria-pressed={tab === 'assets'} onClick={() => setTab('assets')}>素材</button>
+      <button type="button" aria-pressed={tab === 'presentations'} onClick={() => setTab('presentations')}>解説動画</button>
+      {canEdit(project.role) && <button type="button" aria-pressed={tab === 'people'} onClick={() => setTab('people')}>参加者</button>}
+      {canEdit(project.role) && <button type="button" aria-pressed={tab === 'terms'} onClick={() => setTab('terms')}>用語辞書</button>}
+      {project.role === 'owner' && <button type="button" aria-pressed={tab === 'settings'} onClick={() => setTab('settings')}>権限と設定</button>}
     </div>
     {tab === 'presentations' ? <PresentationsPanel projectId={project.id} role={project.role} run={run} />
       : tab === 'people' ? <Participants project={project} run={run} />
@@ -267,8 +270,10 @@ function Intake({ project, capabilities, run, onCreated }: {
       {file && <p className="file-label">{file.name} · {bytesLabel(file.size)}</p>}
       {tooLarge && <p role="alert">容量の上限は {bytesLabel(capabilities.maxBytes)} です。</p>}
       {preview && file?.type.startsWith('video') && !previewError
+        // biome-ignore lint/a11y/useMediaCaption: 取り込み前のローカルファイルの確認用プレビューで、字幕ファイルは存在しない
         && <video className="upload-preview" aria-label="取り込み前の動画" src={preview} preload="metadata" controls onError={() => setPreviewError(true)} />}
       {preview && file?.type.startsWith('audio') && !previewError
+        // biome-ignore lint/a11y/useMediaCaption: 取り込み前のローカルファイルの確認用プレビューで、字幕ファイルは存在しない
         && <audio aria-label="取り込み前の音声" src={preview} preload="metadata" controls onError={() => setPreviewError(true)} />}
       {previewError && <p className="muted">この形式は取り込み後に閲覧用メディアで確認できます。</p>}
       {textFile && <p className="muted">Teams の VTT・DOCX などの文字起こしを、録画なしの会議として取り込みます。
@@ -287,7 +292,7 @@ function Intake({ project, capabilities, run, onCreated }: {
         onChange={(event) => setConsent(event.target.checked)} required />撮影・録音した内容をこのプロジェクトで使う同意を得ています。</label>
       {progress !== null && <label>{progress === 1 ? 'ファイルを検証中' : '送信中 ' + Math.round(progress * 100) + '%'}
         <progress max={1} value={progress} /></label>}
-      <button className="primary" disabled={!file || !consent || progress !== null || !!tooLarge}>{textFile ? '文字起こしを取り込む' : '取り込んで解析'}</button>
+      <button type="submit" className="primary" disabled={!file || !consent || progress !== null || !!tooLarge}>{textFile ? '文字起こしを取り込む' : '取り込んで解析'}</button>
     </form>
   </section>;
 }
@@ -314,7 +319,7 @@ function Search({ projects, capabilities, run }: { projects: Project[]; capabili
         <label>対象<select name="project"><option value="">すべてのプロジェクト</option>
           {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
         {capabilities?.search && <label className="check"><input type="checkbox" name="semantic" />意味検索</label>}
-        <button className="primary" disabled={loading}>{loading ? '検索中…' : '検索'}</button>
+        <button type="submit" className="primary" disabled={loading}>{loading ? '検索中…' : '検索'}</button>
       </form>
     </section>
     {result && <section className="search-results">

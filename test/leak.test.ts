@@ -124,7 +124,9 @@ test('canary: a registered secret never leaves the vault through the screen pipe
     // OCRの入力は画像のパスだけ。画像自体は塗りつぶし後に保存される。
     check('local model request: ' + line.split(' ')[0], line);
   }
-  sent.forEach((body, i) => check('http request #' + i, body));
+  sent.forEach((body, i) => {
+    check('http request #' + i, body);
+  });
 
   // 2. 保存されたもの: DB（WALを含む）と素材ディレクトリのすべてのファイル
   store.close();

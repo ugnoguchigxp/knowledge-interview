@@ -127,7 +127,7 @@ function LayoutEditor({ detail, run, endpoint, onSave }: { detail: Detail; run: 
         <button type="button" disabled={i === ordered.length - 1} onClick={() => move(i, 1)} aria-label={'記述 ' + (i + 1) + ' を下へ'}>↓</button>
       </div></li>)}
     </ol></div>}
-    <div className="tools"><button disabled={!dirty || introduction.length > 3000}>構成を保存</button>
+    <div className="tools"><button type="submit" disabled={!dirty || introduction.length > 3000}>構成を保存</button>
       {dirty && <span role="status">{introduction.length > 3000 ? '前書きは3000文字以内で記入してください。' : '未保存'}</span>}</div>
   </form>;
 }

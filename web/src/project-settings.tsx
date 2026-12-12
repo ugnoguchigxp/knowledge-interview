@@ -86,7 +86,9 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
         });
       }} /><small>CSV列は spelling, alias, reading, approved の順です。</small></label>
       <div className="term-list">
-        {terms.map((term, index) => <div className="term-row" key={index}>
+        {terms.map((term, index) =>
+          // biome-ignore lint/suspicious/noArrayIndexKey: 用語の行は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
+          <div className="term-row" key={index}>
           <label>表記<input value={term.spelling} onChange={(event) => patch(index, { spelling: event.target.value })} required maxLength={150} /></label>
           <label>別表記<input value={term.alias} onChange={(event) => patch(index, { alias: event.target.value })} maxLength={150} /></label>
           <label>読み<input value={term.reading} onChange={(event) => patch(index, { reading: event.target.value })} maxLength={150} /></label>
@@ -98,7 +100,7 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
       <div className="tools"><button type="button" onClick={() => {
         setTerms((value) => [...value, { spelling: '', alias: '', reading: '', approved: false }]);
         setDirty(true);
-      }}>用語を追加</button><button className="primary" disabled={!dirty}>辞書を保存</button>
+      }}>用語を追加</button><button type="submit" className="primary" disabled={!dirty}>辞書を保存</button>
         {dirty && <span role="status" className="muted">未保存</span>}</div>
     </>}
   </form>;
@@ -128,7 +130,7 @@ export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
         <label>権限<select name="role">
           <option value="viewer">閲覧</option><option value="editor">編集</option>
           <option value="reviewer">承認</option><option value="owner">所有者</option>
-        </select></label><button className="primary">権限を保存</button>
+        </select></label><button type="submit" className="primary">権限を保存</button>
       </form>
     </section>
     {!!capabilities?.origins?.length && <section className="panel">
@@ -149,7 +151,7 @@ export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
         <label>送信先<select name="origin">{capabilities.origins.map((origin) => <option key={origin}>{origin}</option>)}</select></label>
         <label>データ種別<select name="kind"><option value="audio">音声</option><option value="transcript">文字起こし</option><option value="narration">語りの文（合成音声）</option></select></label>
         <label>判断<select name="allow"><option value="false">拒否する</option><option value="true">許可する</option></select></label>
-        <button className="primary">設定を保存</button>
+        <button type="submit" className="primary">設定を保存</button>
       </form>
     </section>}
     <SecretsSettings id={id} role={role} run={run} />
@@ -164,7 +166,9 @@ function Audit({ endpoint, version }: { endpoint: string; version: number }) {
   return <details className="panel" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>操作履歴</summary>
     {events?.error && <p role="alert">{events.error}</p>}
-    {events?.value?.map((entry, i) => <p className="muted" key={i}>
+    {events?.value?.map((entry, i) =>
+      // biome-ignore lint/suspicious/noArrayIndexKey: 操作履歴は ID を持たない追記専用の表示で並べ替えない
+      <p className="muted" key={i}>
       {new Date(entry.time).toLocaleString('ja-JP')} · {entry.actor} · {entry.action} · {entry.entity}</p>)}
   </details>;
 }
@@ -187,7 +191,7 @@ function Retention({ endpoint, run, version, onSaved }: { endpoint: string; run:
     }}>
       <label>取り込みからの日数<input type="number" min={1} max={36500} value={days}
         onChange={(event) => setDays(event.target.value)} placeholder="期限なし" /></label>
-      <button className="primary">保存期間を適用</button>
+      <button type="submit" className="primary">保存期間を適用</button>
     </form>
   </section>;
 }

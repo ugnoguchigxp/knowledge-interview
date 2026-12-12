@@ -1,0 +1,393 @@
+{
+  "no OCR": {
+    "title": "受注登録.mp4 の操作",
+    "origins": [],
+    "secrets": [],
+    "questions": [
+      "接続先（origins）を設定してください。",
+      "録画や画面の文字から裏付けを確認できなかった手順が 2 件あります。内容を確認してください。"
+    ],
+    "notices": [
+      "スクロールだけの画面変化 1 件は手順に含めませんでした。",
+      "文字の読み取りモデルが未設定のため、操作の対象と入力値は画面の文字から特定できません。"
+    ],
+    "steps": [
+      {
+        "id": "st-001",
+        "action": "click",
+        "intent": "保存ボタンを押します。",
+        "source": "未確認",
+        "target": {
+          "box": [
+            0.1415,
+            0.1351,
+            0.04,
+            0.04
+          ]
+        },
+        "expect": [],
+        "note": "録画の画面から押した対象の文字を読み取れませんでした。",
+        "destructive": false,
+        "span": {
+          "startUs": 4000000,
+          "endUs": 4000000
+        },
+        "segmentIds": [
+          "seg-1"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      },
+      {
+        "id": "st-002",
+        "action": "fill",
+        "intent": "保存ボタンを押します。",
+        "source": "未確認",
+        "target": {
+          "role": "textbox",
+          "box": [
+            0.1167,
+            0.7299,
+            0.0833,
+            0.0584
+          ]
+        },
+        "value": {
+          "kind": "human",
+          "message": "入力欄に入力する値を指定してください。"
+        },
+        "expect": [],
+        "note": "録画の画面から入力値を読み取れませんでした。",
+        "destructive": false,
+        "span": {
+          "startUs": 6000000,
+          "endUs": 7750000
+        },
+        "segmentIds": [
+          "seg-1",
+          "seg-9"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      }
+    ],
+    "evidenceReasons": [
+      [
+        "操作前の画面",
+        3750000
+      ],
+      [
+        "操作後の画面",
+        4000000
+      ],
+      [
+        "操作前の画面",
+        5750000
+      ],
+      [
+        "操作後の画面",
+        7750000
+      ]
+    ]
+  },
+  "click on a labelled button and typed text": {
+    "title": "受注登録.mp4 の操作",
+    "origins": [
+      "https://app.example.com"
+    ],
+    "secrets": [],
+    "questions": [],
+    "notices": [
+      "スクロールだけの画面変化 1 件は手順に含めませんでした。"
+    ],
+    "steps": [
+      {
+        "id": "st-001",
+        "action": "click",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "role": "button",
+          "name": "Save",
+          "box": [
+            0.1071,
+            0.125,
+            0.1429,
+            0.075
+          ]
+        },
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "text": "Saved"
+            }
+          }
+        ],
+        "destructive": false,
+        "span": {
+          "startUs": 4000000,
+          "endUs": 4000000
+        },
+        "segmentIds": [
+          "seg-1"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      },
+      {
+        "id": "st-002",
+        "action": "fill",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "label": "Name",
+          "box": [
+            0.1167,
+            0.7299,
+            0.0833,
+            0.0584
+          ]
+        },
+        "value": {
+          "kind": "literal",
+          "text": "Hello"
+        },
+        "expect": [],
+        "destructive": false,
+        "span": {
+          "startUs": 6000000,
+          "endUs": 7750000
+        },
+        "segmentIds": [
+          "seg-1",
+          "seg-9"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      }
+    ],
+    "evidenceReasons": [
+      [
+        "操作前の画面",
+        3750000
+      ],
+      [
+        "操作後の画面",
+        4000000
+      ],
+      [
+        "操作前の画面",
+        5750000
+      ],
+      [
+        "操作後の画面",
+        7750000
+      ]
+    ]
+  },
+  "masked password input is a secret": {
+    "title": "受注登録.mp4 の操作",
+    "origins": [],
+    "secrets": [
+      "LOGIN_PASSWORD"
+    ],
+    "questions": [
+      "接続先（origins）を設定してください。"
+    ],
+    "notices": [
+      "スクロールだけの画面変化 1 件は手順に含めませんでした。"
+    ],
+    "steps": [
+      {
+        "id": "st-001",
+        "action": "click",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "role": "button",
+          "name": "Save",
+          "box": [
+            0.1071,
+            0.125,
+            0.1429,
+            0.075
+          ]
+        },
+        "expect": [],
+        "destructive": false,
+        "span": {
+          "startUs": 4000000,
+          "endUs": 4000000
+        },
+        "segmentIds": [
+          "seg-1"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      },
+      {
+        "id": "st-002",
+        "action": "fill",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "label": "パスワード",
+          "box": [
+            0.1167,
+            0.7299,
+            0.0833,
+            0.0584
+          ]
+        },
+        "value": {
+          "kind": "secret",
+          "name": "LOGIN_PASSWORD"
+        },
+        "expect": [],
+        "note": "値は録画から読み取っていません。",
+        "destructive": false,
+        "span": {
+          "startUs": 6000000,
+          "endUs": 7750000
+        },
+        "segmentIds": [
+          "seg-1",
+          "seg-9"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      }
+    ],
+    "evidenceReasons": [
+      [
+        "操作前の画面",
+        3750000
+      ],
+      [
+        "操作後の画面",
+        4000000
+      ],
+      [
+        "操作前の画面",
+        5750000
+      ],
+      [
+        "操作後の画面",
+        7750000
+      ]
+    ]
+  },
+  "search box with a suggestion list is read as fill": {
+    "title": "受注登録.mp4 の操作",
+    "origins": [],
+    "secrets": [],
+    "questions": [
+      "接続先（origins）を設定してください。"
+    ],
+    "notices": [
+      "スクロールだけの画面変化 1 件は手順に含めませんでした。",
+      "操作として説明できない画面変化 1 件を手順に含めませんでした。"
+    ],
+    "steps": [
+      {
+        "id": "st-001",
+        "action": "fill",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "placeholder": "検索",
+          "box": [
+            0.1161,
+            0.1563,
+            0.1071,
+            0.025
+          ]
+        },
+        "value": {
+          "kind": "literal",
+          "text": "Playwright"
+        },
+        "expect": [],
+        "destructive": false,
+        "span": {
+          "startUs": 4000000,
+          "endUs": 4000000
+        },
+        "segmentIds": [
+          "seg-1"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      }
+    ],
+    "evidenceReasons": [
+      [
+        "操作前の画面",
+        3750000
+      ],
+      [
+        "操作後の画面",
+        4000000
+      ]
+    ]
+  },
+  "misread button label is a click, not fill": {
+    "title": "受注登録.mp4 の操作",
+    "origins": [],
+    "secrets": [],
+    "questions": [
+      "接続先（origins）を設定してください。"
+    ],
+    "notices": [
+      "スクロールだけの画面変化 1 件は手順に含めませんでした。",
+      "操作として説明できない画面変化 1 件を手順に含めませんでした。"
+    ],
+    "steps": [
+      {
+        "id": "st-001",
+        "action": "click",
+        "intent": "保存ボタンを押します。",
+        "source": "推定",
+        "target": {
+          "role": "button",
+          "name": "検索",
+          "box": [
+            0.1518,
+            0.1563,
+            0.0357,
+            0.025
+          ]
+        },
+        "expect": [
+          {
+            "kind": "visible",
+            "target": {
+              "text": "検褱"
+            }
+          }
+        ],
+        "destructive": false,
+        "span": {
+          "startUs": 4000000,
+          "endUs": 4000000
+        },
+        "segmentIds": [
+          "seg-1"
+        ],
+        "hasBefore": true,
+        "hasAfter": true
+      }
+    ],
+    "evidenceReasons": [
+      [
+        "操作前の画面",
+        3750000
+      ],
+      [
+        "操作後の画面",
+        4000000
+      ]
+    ]
+  }
+}

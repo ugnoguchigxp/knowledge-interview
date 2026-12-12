@@ -11,11 +11,16 @@
     "setup:whisper": "sh scripts/setup-whisper.sh",
     "build": "tsc -p tsconfig.json && pnpm --filter @ki/web build",
     "typecheck": "tsc -p tsconfig.json --noEmit && pnpm --filter @ki/web typecheck",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
     "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "test:coverage": "tsc -p tsconfig.json && node --test --experimental-test-coverage --test-coverage-include=\"dist/src/**\" --test-coverage-include=\"dist/runtime/**\" dist/test/*.test.js",
     "test:browser": "node --test dist/test/browser/*.test.js",
     "test:browser:live": "KI_TEST_LIVE_SERVER=1 node --test dist/test/browser/*.test.js",
     "benchmark": "node dist/test/benchmark.js",
     "start": "node dist/src/server.js",
+    "start:all": "node dist/src/start-all.js",
     "worker": "node dist/src/worker.js",
     "ki": "node dist/src/cli.js"
   },
@@ -31,6 +36,7 @@
     "typebox": "1.4.8"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.65.2",
     "@types/archiver": "^7.0.0",
     "@types/better-sqlite3": "9.6.0",

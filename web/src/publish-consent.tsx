@@ -25,6 +25,7 @@ export function PublishConsent<T extends PublishFields>({ participant, canEdit, 
   const [note, setNote] = useState(savedNote);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean }>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: participant.id は本体で参照しないが、参加者が切り替わったときに入力中の値を保存済みの値へ戻すための意図的な依存
   useEffect(() => { setFace(savedFace); setVoice(savedVoice); setNote(savedNote); }, [participant.id, savedFace, savedVoice, savedNote]);
 
   const dirty = face !== savedFace || voice !== savedVoice || note !== savedNote;
@@ -68,7 +69,7 @@ export function PublishConsent<T extends PublishFields>({ participant, canEdit, 
         同意を外して記録すると、この人物の{savedFace && !face ? '顔' : ''}{savedFace && !face && savedVoice && !voice ? 'と' : ''}{savedVoice && !voice ? '声' : ''}を使っている
         公開中の解説動画は「要再確認」になり、公開用の動画とパッケージは削除されます。再度承認するまで配布できません。</p>}
       <div className="tools">
-        <button className="primary" disabled={busy || !dirty}>{busy ? '記録中…' : '記録'}</button>
+        <button type="submit" className="primary" disabled={busy || !dirty}>{busy ? '記録中…' : '記録'}</button>
       </div>
     </form> : <p className="muted">配布同意の記録はレビュー担当者または所有者が行います。</p>}
     <p className="pc-message" role="status" aria-live="polite">{message && !message.error ? message.text : ''}</p>

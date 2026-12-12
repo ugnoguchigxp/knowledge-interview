@@ -85,15 +85,15 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
   return <section className="panel transcript-panel">
     <div className="panel-heading">
       <div><h2>文字起こし</h2>{active && <p className="muted">{active.provider} · {active.timeSource}</p>}</div>
-      {!changes && <button onClick={() => begin()}>文字起こしを編集</button>}
+      {!changes && <button type="button" onClick={() => begin()}>文字起こしを編集</button>}
     </div>
     {changes && <div className="notice"><span role="status">未保存{conflict ? ' · サーバーの採用版に更新があります' : ''}</span>
-      <div className="tools"><button onClick={() => setChanges(null)}>編集を終了</button>
-        <button className="primary" disabled={busy || !!conflict} onClick={save}>採用版を保存</button></div></div>}
+      <div className="tools"><button type="button" onClick={() => setChanges(null)}>編集を終了</button>
+        <button type="button" className="primary" disabled={busy || !!conflict} onClick={save}>採用版を保存</button></div></div>}
     {conflict && <details open><summary>現在の採用版と未保存の編集を比較</summary>
       <div className="diff-columns"><div><h3>現在の採用版</h3>{active?.segments.map((s) => <p key={s.id}>{clock(s.startUs)} {s.text}</p>)}</div>
         <div><h3>未保存の編集</h3>{changes?.map((s) => <p key={s.id}>{clock(s.startUs)} {s.text}</p>)}</div></div>
-      <button onClick={() => {
+      <button type="button" onClick={() => {
         if (window.confirm('比較した内容で現在の採用版を更新できるようにしますか？')) setBase(active?.id ?? null);
       }}>比較した版を保存対象にする</button></details>}
     <label className="check follow"><input type="checkbox" checked={follow}
@@ -102,18 +102,20 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
     <div className="transcript-list" ref={list}>
       {segments.map((segment) => <article className={'transcript-row ' + (segment.id === playing ? 'current' : '')}
         key={segment.id} data-current={segment.id === playing}>
-        <button className="time-link" aria-label={clock(segment.startUs, true) + ' の発話へ移動'}
+        <button type="button" className="time-link" aria-label={clock(segment.startUs, true) + ' の発話へ移動'}
           onClick={() => seek(segment.startUs)}>{clock(segment.startUs)}</button>
         <div>
           {segment.speaker && <small>{segment.speaker}</small>}
-          <p>{segment.words?.length ? segment.words.map((word, index) => <button className={'word '
-            + (time >= word.startUs && time < word.endUs ? 'active-word' : '')} key={index} onClick={() => seek(word.startUs)}>{word.text}</button>)
+          <p>{segment.words?.length ? segment.words.map((word, index) => <button type="button" className={'word '
+            + (time >= word.startUs && time < word.endUs ? 'active-word' : '')}
+            // biome-ignore lint/suspicious/noArrayIndexKey: 語句は ID を持たず、同一時刻の語句が重複し得る読み取り専用の配列で並べ替えない
+            key={index} onClick={() => seek(word.startUs)}>{word.text}</button>)
             : segment.text || '（発話を入力）'}</p>
           <div className="tools small-tools">
-            <button className="link" onClick={() => loop(segment)}>区間ループ</button>
-            <button className="link" onClick={() => changes ? setFocus(segment.id) : begin(segment)}>編集</button>
-            {!changes && <><button className="link" onClick={() => onKnowledge(segment)}>知識に追加</button>
-              {detail.asset.info.video && <button className="link" onClick={() => displayCandidate(segment.id)}>画像候補</button>}</>}
+            <button type="button" className="link" onClick={() => loop(segment)}>区間ループ</button>
+            <button type="button" className="link" onClick={() => changes ? setFocus(segment.id) : begin(segment)}>編集</button>
+            {!changes && <><button type="button" className="link" onClick={() => onKnowledge(segment)}>知識に追加</button>
+              {detail.asset.info.video && <button type="button" className="link" onClick={() => displayCandidate(segment.id)}>画像候補</button>}</>}
           </div>
         </div>
       </article>)}
@@ -122,7 +124,7 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
       {current && <SegmentEditor key={current.id} entry={current} time={time} max={detail.asset.info.durationUs}
         onChange={change} split={split} merge={() => merge(current)} canMerge={segments.at(-1)?.id !== current.id}
         remove={() => { setChanges((value) => value?.filter((entry) => entry.id !== current.id) ?? null); setFocus(''); }} />}
-      <button onClick={insert}>再生位置に発話を追加</button>
+      <button type="button" onClick={insert}>再生位置に発話を追加</button>
     </>}
     {active && <details className="version-compare">
       <summary>文字起こしの版を比較</summary>
@@ -133,7 +135,7 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
           {track.provider} · {dateLabel(track.createdAt)}</option>)}
       </select></label>
       {alternate && <TranscriptDiff active={active} alternate={alternate} seek={seek} />}
-      {alternate && <button className="primary" disabled={!!changes || busy} onClick={() => {
+      {alternate && <button type="button" className="primary" disabled={!!changes || busy} onClick={() => {
         setBusy(true);
         void run(async () => {
           await send(endpoint + '/transcripts/' + alternate.id + '/adopt', 'POST', { base: active.id });
@@ -160,9 +162,9 @@ function SegmentEditor({ entry, time, max, onChange, split, merge, canMerge, rem
     <label>発話<textarea aria-label="発話" ref={text} value={entry.text} rows={3} maxLength={6000}
       onChange={(event) => onChange({ ...entry, text: event.target.value })} /></label>
     <div className="tools">
-      <button disabled={time <= entry.startUs || time >= entry.endUs} onClick={() => split(entry, text.current?.selectionStart ?? 0)}>再生時刻とカーソルで分割</button>
-      <button disabled={!canMerge} onClick={merge}>次の発話と統合</button>
-      <button onClick={remove}>発話を削除</button>
+      <button type="button" disabled={time <= entry.startUs || time >= entry.endUs} onClick={() => split(entry, text.current?.selectionStart ?? 0)}>再生時刻とカーソルで分割</button>
+      <button type="button" disabled={!canMerge} onClick={merge}>次の発話と統合</button>
+      <button type="button" onClick={remove}>発話を削除</button>
     </div>
   </div>;
 }
@@ -182,8 +184,10 @@ function TranscriptDiff({ active, alternate, seek }: { active: Transcript; alter
     .map((before) => ({ before, after: undefined, at: before.startUs }))].sort((a, b) => a.at - b.at);
   return <div className="diff-list">
     <p>{differences.length === 0 ? '差分はありません。' : differences.length + ' 件の差分'}</p>
-    {differences.map(({ before, after, at }, index) => <div className="diff-row" key={index}>
-      <button className="time-link" onClick={() => seek(at)}>{clock(at, true)}</button>
+    {differences.map(({ before, after, at }, index) =>
+      // biome-ignore lint/suspicious/noArrayIndexKey: 差分行は ID を持たない派生データで、描画のたびに時刻順に再計算される読み取り専用の表示
+      <div className="diff-row" key={index}>
+      <button type="button" className="time-link" onClick={() => seek(at)}>{clock(at, true)}</button>
       <div><p><small>採用版</small> {before?.text || '—'}</p><p><small>比較版</small> {after?.text || '—'}</p>
         {after?.words?.length ? <small>語句時刻 {after.words.length} 件</small> : <small>語句時刻なし</small>}</div>
     </div>)}

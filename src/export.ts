@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { Writable } from 'node:stream';
+import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import archiver from 'archiver';
 import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from 'docx';
@@ -13,7 +13,7 @@ import { generateProject, lintScenario, type CodegenOptions, type GeneratedFile 
 import type { KnowledgeRevision, ScenarioItem, Segment } from './contracts.js';
 import { assetDir, containedPath } from './media.js';
 import type { Redactor } from './redact.js';
-import { Store, type Asset, type StoredEvidence } from './store.js';
+import type { Asset, Store, StoredEvidence } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 
 export const formats = ['html', 'md', 'json', 'jsonl', 'csv', 'vtt', 'srt', 'pdf', 'docx', 'zip'] as const;
@@ -54,9 +54,9 @@ export type Report = {
   segments: Segment[];
 };
 
-const escape = (value: string) => value.replace(/[&<>"']/g, (s) =>
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (s) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[s]!);
-const md = (value: string) => value.replace(/[\\`*_{}\[\]()#+.!<>|]/g, '\\$&').replace(/\r?\n/g, ' ');
+const md = (value: string) => value.replace(/[\\`*_{}[\]()#+.!<>|]/g, '\\$&').replace(/\r?\n/g, ' ');
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 
 /** 出力に登録済みの秘密情報の値が含まれていれば、出力を止める（422）。 */
@@ -155,38 +155,38 @@ function html(report: Report, imageUrls: ReadonlyMap<string, string> = new Map()
   const contents = paragraphs(report).map((item) => {
     const claims = item.claims.map((claim) => {
       const quotes = claim.segments.map((s) =>
-        '<blockquote><time>' + timecode(s.startUs) + '</time> ' + escape(s.text) + '</blockquote>').join('');
+        '<blockquote><time>' + timecode(s.startUs) + '</time> ' + escapeHtml(s.text) + '</blockquote>').join('');
       const media = claim.evidence.map((e) => {
         const target = imageUrls.get(e.id) || (bundle ? mediaName(e) : '');
-        const caption = '<figcaption>' + timecode(e.startUs) + ' · ' + escape(e.reason) + '</figcaption>';
-        if (target && e.kind === 'image') return '<figure><img src="' + escape(target) + '" alt="原本の証拠画像">' + caption + '</figure>';
-        if (target && e.kind === 'video') return '<figure><video controls preload="metadata" src="' + escape(target) + '"></video>' + caption + '</figure>';
-        if (target && e.kind === 'audio') return '<figure><audio controls preload="metadata" src="' + escape(target) + '"></audio>' + caption + '</figure>';
-        return '<p>原本 ' + timecode(e.startUs) + ' · ' + escape(e.reason) + '</p>';
+        const caption = '<figcaption>' + timecode(e.startUs) + ' · ' + escapeHtml(e.reason) + '</figcaption>';
+        if (target && e.kind === 'image') return '<figure><img src="' + escapeHtml(target) + '" alt="原本の証拠画像">' + caption + '</figure>';
+        if (target && e.kind === 'video') return '<figure><video controls preload="metadata" src="' + escapeHtml(target) + '"></video>' + caption + '</figure>';
+        if (target && e.kind === 'audio') return '<figure><audio controls preload="metadata" src="' + escapeHtml(target) + '"></audio>' + caption + '</figure>';
+        return '<p>原本 ' + timecode(e.startUs) + ' · ' + escapeHtml(e.reason) + '</p>';
       }).join('');
-      return '<div class="claim"><p>' + escape(claim.text) + ' <small>' + escape(claim.source) + '</small></p>' + quotes + media + '</div>';
+      return '<div class="claim"><p>' + escapeHtml(claim.text) + ' <small>' + escapeHtml(claim.source) + '</small></p>' + quotes + media + '</div>';
     }).join('');
     const questions = item.questions.length
-      ? '<details open><summary>確認事項</summary><ul>' + item.questions.map((q) => '<li>' + escape(q) + '</li>').join('') + '</ul></details>' : '';
-    return '<section><h2>' + escape(item.title) + '</h2><p class="meta">' + escape(item.category)
-      + ' · 版 ' + escape(item.version) + '</p>' + (item.conditions ? '<p>' + escape(item.conditions) + '</p>' : '')
+      ? '<details open><summary>確認事項</summary><ul>' + item.questions.map((q) => '<li>' + escapeHtml(q) + '</li>').join('') + '</ul></details>' : '';
+    return '<section><h2>' + escapeHtml(item.title) + '</h2><p class="meta">' + escapeHtml(item.category)
+      + ' · 版 ' + escapeHtml(item.version) + '</p>' + (item.conditions ? '<p>' + escapeHtml(item.conditions) + '</p>' : '')
       + claims + questions + '</section>';
   }).join('');
   const badge = report.options.audience === 'approved' ? '承認済み版' : 'レビュー用';
   const original = bundle && report.originalFile
-    ? '<a href="' + escape(report.originalFile) + '">原本ファイルを開く</a>'
+    ? '<a href="' + escapeHtml(report.originalFile) + '">原本ファイルを開く</a>'
     : '原本ファイルはこの資料に含まれていません。素材IDと時刻から照合できます。';
   const transcript = report.options.template === 'interview'
-    ? '<section><h2>文字起こし</h2>' + report.segments.map((s) => '<p><time>' + timecode(s.startUs) + '</time> ' + escape(s.text) + '</p>').join('') + '</section>' : '';
-  return '<!doctype html><html lang="ja"><meta charset="utf-8"><title>' + escape(report.title) + '</title>'
+    ? '<section><h2>文字起こし</h2>' + report.segments.map((s) => '<p><time>' + timecode(s.startUs) + '</time> ' + escapeHtml(s.text) + '</p>').join('') + '</section>' : '';
+  return '<!doctype html><html lang="ja"><meta charset="utf-8"><title>' + escapeHtml(report.title) + '</title>'
     + '<meta name="viewport" content="width=device-width,initial-scale=1"><style>'
     + 'body{font:16px/1.65 system-ui,sans-serif;margin:40px auto;max-width:900px;padding:0 20px;color:#17202a}'
     + 'h1{line-height:1.3}section{border-top:1px solid #cbd8da;margin-top:24px;break-inside:avoid}'
     + '.meta,small,figcaption,time{color:#40565c}blockquote{border-left:3px solid #73aaa5;padding-left:12px;margin-left:0}'
     + 'img,video{max-width:100%;max-height:430px}figure{margin:12px 0}small{margin-left:8px}'
-    + '</style><main><p class="meta">' + badge + '</p><h1>' + escape(report.title) + '</h1><p>'
-    + escape(report.asset.name) + ' · 素材ID ' + report.asset.id + '</p><p>' + original + '</p><p class="meta">'
-    + report.generatedAt + '</p>' + (report.introduction ? '<p style="white-space:pre-wrap">' + escape(report.introduction) + '</p>' : '')
+    + '</style><main><p class="meta">' + badge + '</p><h1>' + escapeHtml(report.title) + '</h1><p>'
+    + escapeHtml(report.asset.name) + ' · 素材ID ' + report.asset.id + '</p><p>' + original + '</p><p class="meta">'
+    + report.generatedAt + '</p>' + (report.introduction ? '<p style="white-space:pre-wrap">' + escapeHtml(report.introduction) + '</p>' : '')
     + (contents || '<p>この資料に該当する知識はありません。</p>') + transcript + '</main></html>';
 }
 

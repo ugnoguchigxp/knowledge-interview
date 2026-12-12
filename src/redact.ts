@@ -225,5 +225,5 @@ export function looksSecretLabel(text: string): boolean {
 /** ●●●● のように伏字で表示された値。 */
 export function looksMaskedText(text: string): boolean {
   const compact = text.normalize('NFKC').replace(/\s/g, '');
-  return compact.length >= 4 && /^[●•*・∙⦁◦⚫︎·]+$/u.test(compact);
+  return compact.length >= 4 && /^(?:[●•*・∙⦁◦·]|\u26AB|\uFE0E)+$/u.test(compact);
 }

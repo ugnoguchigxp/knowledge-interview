@@ -94,6 +94,7 @@ export const transitions = ['cut', 'fade', 'slide'] as const;
 
 export const minSceneUs = 1_000_000;
 export const maxSceneUs = 300_000_000;
+export const maxCaptions = 40;
 
 export const sceneSchema = Type.Object({
   id: identifier,
@@ -102,7 +103,7 @@ export const sceneSchema = Type.Object({
   durationUs: Type.Integer({ minimum: minSceneUs, maximum: maxSceneUs }),
   visual: visualSchema,
   overlays: Type.Array(overlaySchema, { maxItems: 12 }),
-  captions: Type.Array(captionSchema, { maxItems: 40 }),
+  captions: Type.Array(captionSchema, { maxItems: maxCaptions }),
   narration: narrationSchema,
   pip: pipSchema,
   glossary: glossarySchema,
@@ -167,6 +168,7 @@ export const presentationOpSchema = Type.Union([
   Type.Object({ op: Type.Literal('removeOverlay'), sceneId: identifier, overlayId: identifier }, strict),
   Type.Object({ op: Type.Literal('setCaption'), sceneId: identifier, caption: captionSchema }, strict),
   Type.Object({ op: Type.Literal('removeCaption'), sceneId: identifier, captionId: identifier }, strict),
+  Type.Object({ op: Type.Literal('syncCaptions'), sceneId: identifier }, strict),
   Type.Object({ op: Type.Literal('setNarration'), sceneId: identifier, narration: narrationSchema }, strict),
 ]);
 export type PresentationOp = Static<typeof presentationOpSchema>;

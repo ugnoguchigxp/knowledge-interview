@@ -74,7 +74,7 @@ export function TranscriptImport({ assetId, base, run, onImported }: {
       <input type="file" accept=".vtt,.srt,.txt,.docx" onChange={(event) => setFile(event.target.files?.[0])} disabled={busy} /></label>
     <p className="muted">話者名の付いた発話を新しい版として保存し、採用します。録画の時刻と対応しない部分は取り込みません。
       人名の話者は同じ名前の参加者に対応付け、いなければ参加者として登録します（学習利用の同意は未記録の状態です）。同意を記録済みの参加者には自動で対応付けません。</p>
-    <button className="primary" disabled={!file || busy}>{busy ? '取り込み中…' : '取り込んで採用'}</button>
+    <button type="submit" className="primary" disabled={!file || busy}>{busy ? '取り込み中…' : '取り込んで採用'}</button>
   </form>;
 }
 
@@ -139,9 +139,10 @@ export function SpeakerMap({ assetId, transcriptId, run, seek, editable, media, 
                 const name = String(new FormData(event.currentTarget).get('name')).trim();
                 if (name) link({ label: row.label, name });
               }}>
+                {/* biome-ignore lint/a11y/noAutofocus: 「名前を付ける」を押した直後にインライン入力欄へ移動するための意図的なフォーカス */}
                 <input name="name" aria-label="参加者の名前" maxLength={100} required autoFocus
                   defaultValue={generic(row.label) ? '' : row.label} placeholder="氏名" />
-                <button disabled={saving}>登録して対応付け</button>
+                <button type="submit" disabled={saving}>登録して対応付け</button>
                 <button type="button" className="link" onClick={() => setNaming(null)}>やめる</button>
               </form>}
             </div>}
@@ -191,7 +192,7 @@ export function Participants({ project, run }: { project: Project; run: Run }) {
         <form className="stack" onSubmit={create}>
           <label>氏名<input name="name" maxLength={100} required /></label>
           <label>所属・役割<input name="note" maxLength={500} placeholder="保全課 班長" /></label>
-          <button className="primary" disabled={saving}>登録</button>
+          <button type="submit" className="primary" disabled={saving}>登録</button>
         </form>
       </section>
       <section className="panel">
@@ -230,7 +231,7 @@ export function PersonPage({ id, projects, run }: { id: string; projects: Projec
   }
   const learning = (kind: string) => projectUrl(person.projectId) + '/learning-data/' + kind + '?participant=' + person.id;
   return <>
-    <div className="breadcrumb"><a href="#">プロジェクト</a><span aria-hidden="true">/</span>
+    <div className="breadcrumb"><a href="#projects">プロジェクト</a><span aria-hidden="true">/</span>
       <a href={'#p/' + person.projectId}>{project?.name || 'プロジェクト'}</a><span aria-hidden="true">/</span><span>{person.name}</span></div>
     <div className="page-heading"><div><h1>{person.name}</h1>
       <p>{[person.note, '会議 ' + stats.meetings.length + ' 件', '発言 ' + stats.segments + ' 件', minutes(stats.speakingUs)].filter(Boolean).join(' · ')}</p></div>
@@ -247,7 +248,9 @@ export function PersonPage({ id, projects, run }: { id: string; projects: Projec
             {categories.map((category) => {
               const items = profile.body.findings.filter((finding) => finding.category === category);
               return items.length ? <div key={category} className="profile-group"><h3>{category}</h3>
-                {items.map((finding, index) => <div className="profile-finding" key={index}>
+                {items.map((finding, index) =>
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 考察の項目は ID を持たない読み取り専用の配列で並べ替えない
+                  <div className="profile-finding" key={index}>
                   <p><span className={'badge ' + (finding.source === '未確認' ? 'warn' : finding.source === '発話' ? 'good' : '')}>{finding.source}</span> {finding.text}</p>
                   {finding.refs.map((ref) => {
                     const found = references.get(ref.assetId + '/' + ref.segmentId);
@@ -266,7 +269,7 @@ export function PersonPage({ id, projects, run }: { id: string; projects: Projec
             setEditing(false);
           }, '考察を保存しました。')} />}
           {canEdit(role) && !editing && <div className="tools">
-            <button className="primary" disabled={busy || !stats.segments} onClick={() => {
+            <button type="button" className="primary" disabled={busy || !stats.segments} onClick={() => {
               setBusy(true);
               void run(() => send<{ notice: string | null }>(personUrl(person.id) + '/profile', 'POST')).then((created) => {
                 if (!created) return;
@@ -274,8 +277,8 @@ export function PersonPage({ id, projects, run }: { id: string; projects: Projec
                 void run(async () => undefined, created.notice ?? '考察の下書きを作成しました。');
               }).finally(() => setBusy(false));
             }}>{busy ? '作成中…' : profile ? '考察を作り直す' : '考察を作成'}</button>
-            {profile && <button disabled={busy} onClick={() => setEditing(true)}>編集</button>}
-            {profile && canReview(role) && !approved && <button disabled={busy} onClick={() => act(() =>
+            {profile && <button type="button" disabled={busy} onClick={() => setEditing(true)}>編集</button>}
+            {profile && canReview(role) && !approved && <button type="button" disabled={busy} onClick={() => act(() =>
               send(personUrl(person.id) + '/profile/approve', 'POST', { profile: profile.id }), '考察を承認しました。')}>承認</button>}
           </div>}
           {detail.history.length > 1 && <details><summary>版の履歴</summary>
@@ -317,11 +320,11 @@ export function PersonPage({ id, projects, run }: { id: string; projects: Projec
           }}>
             <label>氏名<input name="name" defaultValue={person.name} maxLength={100} required /></label>
             <label>所属・役割<input name="note" defaultValue={person.note} maxLength={500} /></label>
-            <button disabled={busy}>保存</button>
+            <button type="submit" disabled={busy}>保存</button>
           </form></details>}
         {role === 'owner' && <details className="panel deletion"><summary>参加者の削除</summary>
           <p>話者の対応と考察の版を削除します。文字起こしの話者名は残ります。</p>
-          <button className="danger" disabled={busy} onClick={() => {
+          <button type="button" className="danger" disabled={busy} onClick={() => {
             if (!window.confirm(person.name + ' の対応付けと考察を削除しますか？')) return;
             void run(async () => { await send(personUrl(person.id), 'DELETE'); location.hash = 'p/' + person.projectId; }, '参加者を削除しました。');
           }}>参加者を削除</button></details>}
@@ -345,7 +348,7 @@ function Consent({ person, role, busy, act }: { person: Person; role: Role; busy
       <label className="check"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
         本人から、発言を人物単位の学習データに使う同意を得ています。</label>
       <label>記録（取得方法・範囲など）<input value={note} maxLength={500} onChange={(event) => setNote(event.target.value)} placeholder="2026-12-01 書面で取得" /></label>
-      <button disabled={busy || (consent === person.consent && note === person.consentNote)}>記録</button>
+      <button type="submit" disabled={busy || (consent === person.consent && note === person.consentNote)}>記録</button>
     </form> : <p className="muted">同意の記録はレビュー担当者または所有者が行います。</p>}
   </section>;
 }
@@ -363,7 +366,9 @@ function ProfileEditor({ profile, busy, onSave, onCancel }: {
       questions: questions.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 20) });
   }}>
     <label>要約<textarea rows={4} maxLength={2000} value={body.summary} onChange={(event) => setBody({ ...body, summary: event.target.value })} /></label>
-    {body.findings.map((finding, index) => <fieldset className="profile-edit" key={index}>
+    {body.findings.map((finding, index) =>
+      // biome-ignore lint/suspicious/noArrayIndexKey: 考察の項目は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
+      <fieldset className="profile-edit" key={index}>
       <div className="fields">
         <label>分類<select value={finding.category} onChange={(event) => update(index, { category: event.target.value as Category })}>
           {categories.map((name) => <option key={name}>{name}</option>)}</select></label>
@@ -376,7 +381,7 @@ function ProfileEditor({ profile, busy, onSave, onCancel }: {
     <button type="button" disabled={body.findings.length >= 60} onClick={() => setBody({ ...body,
       findings: [...body.findings, { category: '主張・意見', text: '', source: '未確認', refs: [] }] })}>記述を追加</button>
     <label>本人に確認したいこと（1行に1件）<textarea rows={3} value={questions} onChange={(event) => setQuestions(event.target.value)} /></label>
-    <div className="tools"><button className="primary" disabled={busy}>新しい版として保存</button>
+    <div className="tools"><button type="submit" className="primary" disabled={busy}>新しい版として保存</button>
       <button type="button" onClick={onCancel}>やめる</button></div>
   </form>;
 }

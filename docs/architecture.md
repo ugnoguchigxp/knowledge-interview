@@ -31,6 +31,10 @@ TypeScriptで共有する知識・入力スキーマは `src/contracts.ts` に�
 
 素材ごとに同時実行を1件に制限します。Workerは期限付きの試行IDでジョブを取得し、段階の確定前にキャンセル、試行、期限、素材の存続を同じトランザクション内で検査します。確定済み工程は同一ジョブの再試行で再利用します。別ジョブ間では閲覧用メディアと同一PTSの証拠を再利用します。工程横断の汎用ハッシュキャッシュは今後の評価項目です。
 
+永続化は `src/store.ts` の `Store` が窓口です。中身は `src/store/` の領域ごとのモジュール（projects、assets、jobs、transcripts、knowledge、search、terms、scenarios、secrets、people、meetings、presentations、presentation-cascade、renders、sessions）に分かれ、共通の接続・`write()`（`BEGIN IMMEDIATE` のトランザクション）・権限確認・監査は `src/store/shared.ts` にあります。領域をまたぐ処理は呼び出し元の `write()` の中で同じ接続を使うため、原子性は1つのトランザクションのまま保たれます。
+
+Workerは複数動かせます（`start:all` の `KI_WORKERS`）。ジョブと描画の取得は `BEGIN IMMEDIATE` の中で試行IDと期限を書くため、同じジョブを2つのWorkerが処理することはありません。ログインのセッションはCookie値のSHA-256をキーにSQLiteの `sessions` に保存し、APIの再起動後も有効です。アクセス鍵の照合は全件を定数時間で比較します。
+
 新たな認識候補と、現在の採用版は独立します。知識の下書きが更新されても、承認済みの版は参照できます。発話の採用、根拠の削除などで公表した記述の裏付けが変わる場合は、要再確認にして全文検索索引から外します。出力直前に現在の権限と版を再確認します。SSEは再接続時に保存済み状態または最終イベントの続きから返します。
 
 ## 会議の参加者

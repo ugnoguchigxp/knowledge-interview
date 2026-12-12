@@ -27,6 +27,7 @@ const oneLine = (value: unknown) => String(value ?? '')
   .replace(/[\r\n\u2028\u2029\u0085\v\f]+/g, ' ').replace(/\*\//g, '* /').replace(/\s+/g, ' ').trim();
 const regexEscape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 生成コードの中で、実行時の値を正規表現に使うための式。 */
+// biome-ignore lint/suspicious/noTemplateCurlyInString: 生成コードに埋め込む正規表現のソース文字列であり、テンプレートリテラルではない。
 const runtimeRegexEscape = ".replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')";
 
 /** 原本の時刻を mm:ss.mmm にする。 */

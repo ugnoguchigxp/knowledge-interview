@@ -273,7 +273,7 @@ try {
       if (!origin) throw new Problem(400, '開始URLは http(s):// から指定してください。');
       const directory = await mkdtemp(join(tmpdir(), 'ki-record-'));
       try {
-        let recorded;
+        let recorded: Awaited<ReturnType<typeof recordSession>>;
         try { recorded = await recordSession({ config, url, outputDir: directory }); } catch (error) {
           if (error instanceof Error && /not implemented/.test(error.message)) throw new Problem(501, '記録モードはこの環境ではまだ利用できません。');
           throw error;

@@ -1,0 +1,30 @@
+# 起動: KI_ACCESS_TOKENS を .env に書いてから `docker compose up -d`
+# 例（.env）:
+#   KI_ACCESS_TOKENS={"admin":"change-me-to-24-or-more-characters"}
+services:
+  ki:
+    build: .
+    image: knowledge-interview:latest
+    restart: unless-stopped
+    environment:
+      # 必須。アカウント名と24文字以上のアクセス鍵のJSON。未設定ならコンテナーは起動しない。
+      KI_ACCESS_TOKENS: ${KI_ACCESS_TOKENS:?KI_ACCESS_TOKENS を .env か環境変数に設定してください}
+      KI_ORGANIZATION_ADMINS: ${KI_ORGANIZATION_ADMINS:-}
+      KI_WORKERS: ${KI_WORKERS:-1}
+      KI_MAX_UPLOAD_BYTES: ${KI_MAX_UPLOAD_BYTES:-}
+      KI_MAX_DURATION_SECONDS: ${KI_MAX_DURATION_SECONDS:-}
+      KI_ALLOWED_PROVIDER_ORIGINS: ${KI_ALLOWED_PROVIDER_ORIGINS:-}
+      # 画面操作の秘密情報。コンテナーにOSの資格情報ストアはないため、使う場合は file か env にする。
+      KI_VAULT: ${KI_VAULT:-keyring}
+      KI_VAULT_KEY: ${KI_VAULT_KEY:-}
+      # HTTPSのリバースプロキシの背後に置くときは 1 にする。
+      KI_SECURE_COOKIE: ${KI_SECURE_COOKIE:-}
+    ports:
+      # 既定はホスト自身からのみ。外部へ公開するときはHTTPSのプロキシを前に置き、ここは 127.0.0.1 のままにする。
+      - "${KI_BIND:-127.0.0.1}:${KI_HOST_PORT:-4318}:4318"
+    volumes:
+      - ki-data:/data
+    shm_size: 1gb
+
+volumes:
+  ki-data:

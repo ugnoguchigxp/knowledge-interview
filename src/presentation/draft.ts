@@ -1,9 +1,10 @@
 /** 承認済みの知識から下書きを決定的に生成する（純粋関数）。担当: domain */
+import { createHash } from 'node:crypto';
 import { Problem } from '../config.js';
 import type { KnowledgeBody, KnowledgeItem, KnowledgeRevision, Transcript } from '../contracts.js';
 import type { StoredEvidence, Term } from '../store.js';
 import {
-  defaultSettings, maxPresentationUs,
+  defaultSettings, maxCaptions, maxPresentationUs,
   type Caption, type Chapter, type Narration, type PresentationBody, type PresentationSettings, type Scene, type Visual,
 } from './contracts.js';
 import { captionLineChars, captionMaxLines, captionNeedUs, glossaryLimit, speechUs } from './lint.js';
@@ -35,7 +36,6 @@ const defaultClipUs = 5_000_000;
 const maxBullets = 6;
 const maxBulletChars = 200;
 const maxCaptionChars = captionLineChars * captionMaxLines;
-const maxCaptions = 40;
 const maxSegments = 20;
 const maxNarration = 1500;
 
@@ -64,10 +64,20 @@ export function splitCaptions(text: string): string[] {
   return captions;
 }
 
+/** 枚数を超えるときも末尾を捨てない。文単位でまとめ、収まらない場合は文字数で配分する。 */
+function captionParts(text: string): string[] {
+  const parts = splitCaptions(text);
+  if (parts.length <= maxCaptions) return parts;
+  const distribute = (values: string[]) => Array.from({ length: maxCaptions }, (_, i) =>
+    values.slice(Math.floor(i * values.length / maxCaptions), Math.floor((i + 1) * values.length / maxCaptions)).join(''));
+  const grouped = distribute(parts);
+  return grouped.every((part) => length(part) <= maxCaptionChars) ? grouped : distribute([...parts.join('')]);
+}
+
 /** 字幕を場面の尺に順に割り付ける。1枚に必要な時間（1秒4文字、最短1.5秒）の比で尺を配分する。 */
-function allocateCaptions(sceneId: string, texts: string[], durationUs: number): Caption[] {
-  const parts = texts.length > maxCaptions
-    ? [...texts.slice(0, maxCaptions - 1), clip(texts.slice(maxCaptions - 1).join(''), 120)] : texts;
+function allocateCaptions(sceneId: string, parts: string[], durationUs: number): Caption[] {
+  // 手で追加した場面のIDが最大長でも、字幕のIDを100文字以内にする。
+  const key = ('cap-' + sceneId + '-' + maxCaptions).length <= 100 ? sceneId : createHash('sha256').update(sceneId).digest('hex');
   const needs = parts.map(captionNeedUs);
   const total = needs.reduce((a, b) => a + b, 0);
   let cumulative = 0;
@@ -75,8 +85,15 @@ function allocateCaptions(sceneId: string, texts: string[], durationUs: number):
     const startUs = Math.round(durationUs * cumulative / total);
     cumulative += needs[index]!;
     const endUs = index === parts.length - 1 ? durationUs : Math.round(durationUs * cumulative / total);
-    return { id: 'cap-' + sceneId + '-' + (index + 1), startUs, endUs, text };
+    return { id: 'cap-' + key + '-' + (index + 1), startUs, endUs, text };
   });
+}
+
+export function narrationCaptions(scene: Scene): Caption[] {
+  if (scene.narration?.kind !== 'tts') throw new Problem(400, '語りから字幕を作れるのは合成音声の場面だけです。');
+  const parts = captionParts(scene.narration.text);
+  if (!parts.length) throw new Problem(400, '字幕を作るには語りの文を入力してください。');
+  return allocateCaptions(scene.id, parts, scene.durationUs);
 }
 
 /** 文を句点・改行で分けた箇条書き（6件まで、1件200字まで）。 */
@@ -148,7 +165,7 @@ type SceneParts = { id: string; role: KnowledgeBody['kind']; text: string; visua
   glossary: Glossary; itemId: string; claimIndex: number | null; first: boolean };
 
 function speechScene(parts: SceneParts): Scene {
-  const captionTexts = splitCaptions(parts.text);
+  const captionTexts = captionParts(parts.text);
   const need = captionTexts.reduce((sum, text) => sum + captionNeedUs(text), 0);
   const durationUs = Math.min(maxSceneUs, Math.max(minSceneUs, parts.narrated.us + sceneMarginUs * 2, need));
   return {

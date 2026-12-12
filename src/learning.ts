@@ -108,11 +108,11 @@ function freshId(id: string, taken: Set<string>): string {
 }
 
 function referencedNames(value: unknown, out = new Set<string>()): Set<string> {
-  if (Array.isArray(value)) value.forEach((item) => referencedNames(item, out));
+  if (Array.isArray(value)) for (const item of value) referencedNames(item, out);
   else if (value && typeof value === 'object') {
     const entry = value as { kind?: unknown; name?: unknown };
     if ((entry.kind === 'param' || entry.kind === 'secret') && typeof entry.name === 'string') out.add(entry.name);
-    Object.values(entry).forEach((item) => referencedNames(item, out));
+    for (const item of Object.values(entry)) referencedNames(item, out);
   }
   return out;
 }

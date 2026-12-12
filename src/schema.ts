@@ -172,10 +172,18 @@ function presentations(db: Database.Database) {
   `);
 }
 
+/** 版4: ログインセッションの永続化。idは不透明な文字列（呼び出し側がクッキー値のSHA-256を渡す）。 */
+function sessions(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, actor TEXT NOT NULL, expires_at INTEGER NOT NULL);
+  `);
+}
+
 export const migrations: readonly { version: number; up: (db: Database.Database) => void }[] = [
   { version: 1, up: (db) => { db.exec(baselineSchema); } },
   { version: 2, up: screenOperation },
   { version: 3, up: presentations },
+  { version: 4, up: sessions },
 ];
 export const latestVersion = migrations.at(-1)!.version;
 

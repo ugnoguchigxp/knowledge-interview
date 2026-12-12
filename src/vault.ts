@@ -3,7 +3,7 @@
  * 担当: coder E
  */
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Problem, type Config } from './config.js';
 import { Redactor } from './redact.js';
@@ -51,6 +51,68 @@ class EnvVault implements Vault {
   async remove(): Promise<void> { throw new Problem(409, '環境変数の保管庫は読み取り専用です。環境変数を取り除いてください。'); }
 }
 
+/** 別プロセスが残したロックとみなす経過時間。保管庫の読み書きは数ミリ秒で終わる。 */
+const lockStaleMs = 10_000;
+/** ロック取得を諦めるまでの時間。 */
+const lockTimeoutMs = 15_000;
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/** プロセス間の排他ロック。ロックファイルを wx で作る。 */
+async function acquireLock(lock: string): Promise<() => Promise<void>> {
+  const nonce = randomBytes(12).toString('hex');
+  const body = JSON.stringify({ pid: process.pid, nonce });
+  const deadline = Date.now() + lockTimeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const handle = await open(lock, 'wx', 0o600);
+      try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
+      return async () => {
+        // 自分のロックだけを解放する（古いと判断されて奪われた後に他者のロックを消さない）
+        const current = await readFile(lock, 'utf8').catch(() => '');
+        if (current === body) await rm(lock, { force: true });
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    await breakStale(lock);
+    if (Date.now() > deadline) throw new Problem(503, '保管庫ファイルが他のプロセスにロックされています。しばらくしてからやり直してください。');
+    await sleep(Math.min(100, 5 * 2 ** Math.min(attempt, 5)) * (0.5 + Math.random()));
+  }
+}
+
+/** 持ち主が終了している、または古すぎるロックを取り除く。取り除く操作自体も別のロックで直列化する。 */
+async function breakStale(lock: string): Promise<void> {
+  const staleLock = async (): Promise<boolean> => {
+    try {
+      const age = Date.now() - (await stat(lock)).mtimeMs;
+      if (age > lockStaleMs) return true;
+      const text = await readFile(lock, 'utf8');
+      const pid = (JSON.parse(text) as { pid?: unknown }).pid;
+      // 書き込み途中の空ファイルは、年齢の条件だけで判定する
+      return typeof pid === 'number' && !alive(pid);
+    } catch (error) {
+      return error instanceof SyntaxError && (await stat(lock).then((info) => Date.now() - info.mtimeMs > 1000, () => false));
+    }
+  };
+  if (!(await staleLock())) return;
+  const guard = lock + '.break';
+  try {
+    const handle = await open(guard, 'wx', 0o600);
+    await handle.close();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    // 取り除き中のプロセスが死んでいた場合に備え、古い断片は消す
+    const old = await stat(guard).then((info) => Date.now() - info.mtimeMs > lockStaleMs, () => false);
+    if (old) await rm(guard, { force: true });
+    return;
+  }
+  try { if (await staleLock()) await rm(lock, { force: true }); } finally { await rm(guard, { force: true }); }
+}
+
 /** AES-256-GCMで暗号化したJSONファイル。鍵は KI_VAULT_KEY（Base64の32バイト）。 */
 class FileVault implements Vault {
   readonly kind = 'file' as const;
@@ -87,9 +149,23 @@ class FileVault implements Vault {
     await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
     const temporary = this.#path + '.' + randomBytes(6).toString('hex') + '.tmp';
     try {
-      await writeFile(temporary, body, { mode: 0o600, flag: 'wx' });
+      const handle = await open(temporary, 'wx', 0o600);
+      try { await handle.writeFile(body); await handle.sync(); } finally { await handle.close(); }
       await rename(temporary, this.#path);
     } catch (error) { await rm(temporary, { force: true }); throw error; }
+    // ディレクトリの更新を永続化する（対応しない環境では無視）
+    try {
+      const directory = await open(dirname(this.#path), 'r');
+      try { await directory.sync(); } finally { await directory.close(); }
+    } catch {}
+  }
+  /** 読み出し・変更・書き込みの全体を、プロセス内の順序とプロセス間のロックで直列化する。 */
+  #locked<T>(work: () => Promise<T>): Promise<T> {
+    return this.#serial(async () => {
+      await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+      const release = await acquireLock(this.#path + '.lock');
+      try { return await work(); } finally { await release(); }
+    });
   }
   #serial<T>(work: () => Promise<T>): Promise<T> {
     const next = this.#queue.then(work, work);
@@ -98,14 +174,14 @@ class FileVault implements Vault {
   }
   get(project: string, name: string) { return this.#serial(async () => (await this.#read())[project]?.[name] ?? null); }
   set(project: string, name: string, value: string) {
-    return this.#serial(async () => {
+    return this.#locked(async () => {
       const values = await this.#read();
       values[project] = { ...values[project], [name]: value };
       await this.#write(values);
     });
   }
   remove(project: string, name: string) {
-    return this.#serial(async () => {
+    return this.#locked(async () => {
       const values = await this.#read();
       if (!values[project]?.[name]) return;
       delete values[project][name];

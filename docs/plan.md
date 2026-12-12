@@ -1,5 +1,7 @@
 # Knowledge Interview 開発計画
 
+> これは当初の開発計画です。現在の設計は [architecture.md](architecture.md) を参照してください。
+
 2026年12月8日。要求の出典は初回添付の『Knowledge Interview — 開発指示書』。本文の§番号は同書に対応する。
 
 ## MVPの目標と範囲

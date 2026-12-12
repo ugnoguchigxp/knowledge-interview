@@ -389,7 +389,7 @@ export function profileRows(meetings: Meeting[], people: Directory, profiles: Re
         findings: profile.body.findings.map((finding) => ({ ...finding, refs: finding.refs.map((ref) => {
           const found = segments.get(ref.assetId + '/' + ref.segmentId);
           return { meeting_id: ref.assetId, segment_id: ref.segmentId, start_us: found?.segment.startUs ?? null,
-            text: found && found.segment.speaker && found.meeting.links[found.segment.speaker.trim()] === person.id
+            text: found?.segment.speaker && found.meeting.links[found.segment.speaker.trim()] === person.id
               ? found.segment.text : null };
         }) })),
       } : null,
