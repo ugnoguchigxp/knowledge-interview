@@ -3,7 +3,8 @@
  *
  * 決定的な合成入力（手で組んだフレーム列と、test/screen-fixtures/synthetic.ts の合成映像＋注入したOCR）に対する出力
  * （状態・遷移の境界、クリック位置、入力・スクロールの判定、推定したステップの操作・対象・値）を、
- * test/screen-fixtures/golden/*.json に保存した期待値と完全に比較する。
+ * test/screen-fixtures/golden/*.json に保存した期待値と完全に比較する。FFmpegに依存する期待値（synthetic-video, steps）は
+ * 作成時の版を generatedWith.ffmpeg に持ち、実行中のFFmpegの主版が違うときだけ、構造は完全一致・数値は許容幅つきで比べる。
  * しきい値などの調整で出力が変わると、ここが差分つきで失敗する。意図した変更なら、差分を確かめたうえで
  * `UPDATE_GOLDEN=1 node --test dist/test/screen-regression.test.js` で期待値を作り直す。
  */
@@ -12,12 +13,15 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import type { Config } from '../src/config.js';
 import { inspectMedia } from '../src/media.js';
+import { run } from '../src/process.js';
 import { detectRoi, guessCapture, sampleScreen, segmentScreen, type Box, type ScreenFrame } from '../src/screen.js';
 import { analyzeScreen, type OcrLine, type ScreenAnalysisInput } from '../src/steps.js';
 import { Redactor } from '../src/redact.js';
+import { BLOCK_DIFF, MERGE, ROI_DETECTION, SAMPLING, SCROLL } from '../src/screen-tuning.js';
 import type { Asset } from '../src/store.js';
 import { temporary, testConfig } from './fixtures.js';
 import { makeCameraVideo, makeScreenVideo } from './screen-fixtures/synthetic.js';
@@ -35,17 +39,149 @@ function goldenDirectory(): string {
   throw new Error('期待値の置き場所 test/screen-fixtures/golden が見つかりません');
 }
 
-/** 期待値と一致することを確かめる。UPDATE_GOLDEN=1 のときは期待値を書き換える。 */
-async function expectGolden(name: string, actual: unknown) {
+/** 実行中のFFmpegの版（config.ffmpeg の `-version`）。読み取れなければ null。 */
+async function ffmpegVersion(config: Config): Promise<{ version: string; major: number } | null> {
+  const output = (await run(config.ffmpeg, ['-version'], { timeoutMs: 30_000 })).stdout.toString('utf8');
+  const match = /ffmpeg version n?(\d+)((?:\.\d+)*)/i.exec(output);
+  return match ? { version: match[1] + match[2], major: Number(match[1]) } : null;
+}
+
+/** 比較の許容幅。コードの閾値が「同じ」とみなす範囲から決める（根拠は各行）。 */
+const TOLERANCE = {
+  /** 時刻: 解析フレーム1枚分（SAMPLING.defaultFps）。状態・遷移の境界はこの格子に乗るので、1枚ずれても同じ判断になる。 */
+  timeUs: 1_000_000 / SAMPLING.defaultFps,
+  /** 変化矩形の各辺: 1ブロック（BLOCK_DIFF.sizePx、矩形はブロック単位）。ただしフレームに対する割合 rectFraction より小さくはしない。 */
+  rectBlockPx: BLOCK_DIFF.sizePx,
+  rectFraction: 0.02,
+  /** クリック位置: 同じ位置とみなす距離（MERGE.settleSamePointPx）。 */
+  pointPx: MERGE.settleSamePointPx,
+  /** 共有範囲（ROI）の各辺: 「全体」とみなす差（ROI_DETECTION.fullFrameSizeSlackPx）。 */
+  roiPx: ROI_DETECTION.fullFrameSizeSlackPx,
+  /** スクロール量: 照合に使う行の間隔（SCROLL.rowStridePx）。 */
+  scrollPx: SCROLL.rowStridePx,
+};
+/** 合成映像の解析フレーム（幅 SAMPLING.defaultWidthPx、共有範囲 1120x640 と同じ縦横比）。0〜1の位置を px に直すのに使う。 */
+const FRAME = { width: SAMPLING.defaultWidthPx, height: Math.round((SAMPLING.defaultWidthPx * 640) / 1120) };
+
+type Rect4 = { x: number; y: number; width: number; height: number };
+const isRect = (v: unknown): v is Rect4 =>
+  typeof v === 'object' && v !== null && ['x', 'y', 'width', 'height'].every((k) => typeof (v as Record<string, unknown>)[k] === 'number');
+
+/** 数値の意味（どの許容幅で比べるか）。キー名から決める。指定のない数値は完全に一致させる。 */
+type Hint = 'time' | 'rect' | 'roi' | 'point' | 'fraction' | 'scroll' | 'reason' | undefined;
+const hintOf = (key: string, inherited: Hint): Hint => {
+  if (key === 'roi') return 'roi';
+  if (key === 'changed') return 'rect';
+  if (key === 'clickAt') return 'point';
+  if (key === 'box') return 'fraction';
+  if (key === 'scroll') return 'scroll';
+  if (key === 'evidenceReasons') return 'reason';
+  if (key.endsWith('Us')) return 'time';
+  return inherited === 'rect' || inherited === 'reason' || inherited === 'time' ? inherited : undefined;
+};
+
+/**
+ * FFmpegの版が違うときの比較。構造（要素の数・順序・文字列・真偽・キーの集合）は完全に一致させ、
+ * 時刻・矩形・位置・スクロール量だけ TOLERANCE の範囲で許す。違いは「パス: 期待 → 実際」の一覧で返す。
+ */
+export function compareTolerant(actual: unknown, expected: unknown, path = '$', hint: Hint = undefined, out: string[] = []): string[] {
+  const within = (a: number, e: number, tol: number, label: string) => {
+    if (Math.abs(a - e) > tol) out.push(path + label + ': ' + e + ' → ' + a + '（許容 ±' + +tol.toFixed(4) + '）');
+  };
+  if (typeof actual === 'number' && typeof expected === 'number') {
+    if (hint === 'time') within(actual, expected, TOLERANCE.timeUs, '');
+    else if (hint === 'scroll') within(actual, expected, TOLERANCE.scrollPx, '');
+    else if (actual !== expected) out.push(path + ': ' + expected + ' → ' + actual);
+    return out;
+  }
+  if (Array.isArray(actual) && Array.isArray(expected)) {
+    if (actual.length !== expected.length) {
+      out.push(path + ': 要素数 ' + expected.length + ' → ' + actual.length);
+      return out;
+    }
+    if (hint === 'fraction' && actual.length === 4 && actual.every((v) => typeof v === 'number')) {
+      // [x, y, w, h]（0〜1）。左右・上下の端で比べる。
+      const tolX = Math.max(TOLERANCE.rectFraction, TOLERANCE.rectBlockPx / FRAME.width);
+      const tolY = Math.max(TOLERANCE.rectFraction, TOLERANCE.rectBlockPx / FRAME.height);
+      const [a, e] = [actual as number[], expected as number[]];
+      within(a[0], e[0], tolX, '.left'); within(a[0] + a[2], e[0] + e[2], tolX, '.right');
+      within(a[1], e[1], tolY, '.top'); within(a[1] + a[3], e[1] + e[3], tolY, '.bottom');
+      return out;
+    }
+    for (const [i, v] of actual.entries()) compareTolerant(v, expected[i], path + '[' + i + ']', hint === 'reason' ? (i === 1 ? 'time' : undefined) : hint, out);
+    return out;
+  }
+  if (isRect(actual) && isRect(expected) && (hint === 'rect' || hint === 'roi')) {
+    const tolX = hint === 'roi' ? TOLERANCE.roiPx : Math.max(TOLERANCE.rectBlockPx, TOLERANCE.rectFraction * FRAME.width);
+    const tolY = hint === 'roi' ? TOLERANCE.roiPx : Math.max(TOLERANCE.rectBlockPx, TOLERANCE.rectFraction * FRAME.height);
+    within(actual.x, expected.x, tolX, '.left'); within(actual.x + actual.width, expected.x + expected.width, tolX, '.right');
+    within(actual.y, expected.y, tolY, '.top'); within(actual.y + actual.height, expected.y + expected.height, tolY, '.bottom');
+    return out;
+  }
+  if (hint === 'point' && typeof actual === 'object' && actual !== null && typeof expected === 'object' && expected !== null
+    && !Array.isArray(actual) && !Array.isArray(expected)) {
+    for (const k of ['x', 'y'] as const) {
+      const a = (actual as Record<string, unknown>)[k], e = (expected as Record<string, unknown>)[k];
+      if (typeof a === 'number' && typeof e === 'number') within(a, e, TOLERANCE.pointPx, '.' + k);
+      else out.push(path + '.' + k + ': ' + String(e) + ' → ' + String(a));
+    }
+    return out;
+  }
+  if (typeof actual === 'object' && actual !== null && typeof expected === 'object' && expected !== null
+    && !Array.isArray(actual) && !Array.isArray(expected)) {
+    const a = actual as Record<string, unknown>, e = expected as Record<string, unknown>;
+    const keys = new Set([...Object.keys(a), ...Object.keys(e)]);
+    for (const key of keys) {
+      if (!(key in a)) out.push(path + '.' + key + ': 期待にあるが実際にない');
+      else if (!(key in e)) out.push(path + '.' + key + ': 実際にあるが期待にない');
+      else compareTolerant(a[key], e[key], path + '.' + key, hintOf(key, hint), out);
+    }
+    return out;
+  }
+  // 文字列・真偽・null、型の違い
+  try {
+    assert.deepStrictEqual(actual, expected);
+  } catch {
+    out.push(path + ': ' + JSON.stringify(expected) + ' → ' + JSON.stringify(actual));
+  }
+  return out;
+}
+
+/**
+ * 期待値と一致することを確かめる。UPDATE_GOLDEN=1 のときは期待値を書き換える。
+ * ffmpeg を渡した期待値（FFmpegのエンコード結果に依存するもの）は、先頭に generatedWith: { ffmpeg: 作成時の版 } を持つ。
+ * 実行中のFFmpegの主版が同じなら完全一致、違えば compareTolerant で比べる（t.diagnostic に理由を出す）。
+ * KI_GOLDEN_FFMPEG_MAJOR=<数> で実行中の主版を上書きできる（版が違う場合の動作を手元で確かめる用）。
+ */
+async function expectGolden(t: TestContext, name: string, actual: unknown, ffmpeg?: Config) {
   const path = join(goldenDirectory(), name + '.json');
-  const value = JSON.parse(JSON.stringify(actual)) as unknown;
+  const value = JSON.parse(JSON.stringify(actual)) as Record<string, unknown>;
+  const running = ffmpeg ? await ffmpegVersion(ffmpeg) : null;
+  const runningMajor = process.env.KI_GOLDEN_FFMPEG_MAJOR ? Number(process.env.KI_GOLDEN_FFMPEG_MAJOR) : running?.major ?? null;
   if (process.env.UPDATE_GOLDEN === '1') {
+    if (ffmpeg && !running) throw new Error('FFmpegの版を読み取れないため、期待値に generatedWith を書けません');
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, JSON.stringify(value, null, 2) + '\n');
+    await writeFile(path, JSON.stringify(running ? { generatedWith: { ffmpeg: running.version }, ...value } : value, null, 2) + '\n');
     return;
   }
-  const expected = JSON.parse(await readFile(path, 'utf8')) as unknown;
-  assert.deepStrictEqual(value, expected, name + ': 出力が期待値（' + path + '）と違います。意図した変更なら UPDATE_GOLDEN=1 で作り直してください。');
+  const { generatedWith, ...expected } = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown> & { generatedWith?: { ffmpeg?: string } };
+  const message = name + ': 出力が期待値（' + path + '）と違います。意図した変更なら UPDATE_GOLDEN=1 で作り直してください。';
+  if (!ffmpeg) {
+    assert.ok(!generatedWith, name + ': FFmpegに依存しない期待値に generatedWith があります');
+    assert.deepStrictEqual(value, expected, message);
+    return;
+  }
+  const recorded = generatedWith?.ffmpeg;
+  assert.ok(recorded, name + ': 期待値に generatedWith.ffmpeg がありません。UPDATE_GOLDEN=1 で作り直してください。');
+  const recordedMajor = Number(recorded.split('.')[0]);
+  if (runningMajor === recordedMajor) {
+    assert.deepStrictEqual(value, expected, message);
+    return;
+  }
+  t.diagnostic(name + ': FFmpeg ' + (runningMajor ?? '不明') + ' で実行（期待値は FFmpeg ' + recorded + ' で作成）。エンコード結果が版で変わりうるため、'
+    + '構造は完全一致・時刻（±' + TOLERANCE.timeUs / 1000 + 'ms）と矩形・位置の数値は許容幅つきで比べました。');
+  const differences = compareTolerant(value, expected);
+  assert.deepStrictEqual(differences, [], message + '（許容幅つきの比較）');
 }
 
 // ---------------------------------------------------------------------------
@@ -195,9 +331,9 @@ const cases: Record<string, { frames: ScreenFrame[]; options?: { stableMs?: numb
   },
 };
 
-test('golden: segmentScreen on hand-built frame sequences', async () => {
+test('golden: segmentScreen on hand-built frame sequences', async (t) => {
   const actual = Object.fromEntries(Object.entries(cases).map(([name, c]) => [name, summarize(segmentScreen(c.frames, c.options))]));
-  await expectGolden('segmentation', actual);
+  await expectGolden(t, 'segmentation', actual);
 });
 
 // ---------------------------------------------------------------------------
@@ -213,7 +349,7 @@ test('golden: ROI, capture kind and segmentation of the synthetic screen recordi
   const roi = await detectRoi(config, video, info);
   const camera = await makeCameraVideo(config, temp.path);
   const sample = await sampleScreen(config, video, info, { roi });
-  await expectGolden('synthetic-video', {
+  await expectGolden(t, 'synthetic-video', {
     roi,
     capture: await guessCapture(config, video, info),
     cameraCapture: await guessCapture(config, camera, await inspectMedia(config, camera)),
@@ -221,7 +357,7 @@ test('golden: ROI, capture kind and segmentation of the synthetic screen recordi
     cursorFramesUs: sample.frames.filter((f) => f.cursor).map((f) => f.timeUs),
     scrollFrames: sample.frames.filter((f) => f.scroll !== null).map((f) => ({ timeUs: f.timeUs, scroll: f.scroll })),
     ...summarize({ states: sample.states, transitions: sample.transitions }),
-  });
+  }, config);
 });
 
 // ---------------------------------------------------------------------------
@@ -315,5 +451,68 @@ test('golden: step inference on the synthetic screen recording with injected OCR
     };
     actual[name] = summarizeBody(await analyzeScreen(input), notices);
   }
-  await expectGolden('steps', actual);
+  await expectGolden(t, 'steps', actual, config);
+});
+
+// ---------------------------------------------------------------------------
+// 版が違うときの許容比較（compareTolerant）の確認。保存した期待値に摂動を加えて、通る変化と落ちる変化を確かめる
+// ---------------------------------------------------------------------------
+
+// biome-ignore lint/suspicious/noExplicitAny: 期待値JSONの深い入れ子を、型を付けずに書き換えて確かめるため
+type Loose = any;
+
+test('compareTolerant: small encoding differences pass, decision changes fail', async () => {
+  const load = async (name: string) => {
+    const { generatedWith: _generatedWith, ...rest } = JSON.parse(await readFile(join(goldenDirectory(), name + '.json'), 'utf8')) as Record<string, Loose>;
+    return rest;
+  };
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  const video = await load('synthetic-video');
+  const steps = await load('steps');
+  assert.deepStrictEqual(compareTolerant(clone(video), video), []);
+  assert.deepStrictEqual(compareTolerant(clone(steps), steps), []);
+
+  // 通る: 時刻が1フレーム、矩形の辺が1ブロック、クリック位置・スクロール量・ROIが少しずれる
+  const near = clone(video);
+  near.states[1].endUs += TOLERANCE.timeUs;
+  near.transitions[0].startUs += TOLERANCE.timeUs;
+  near.transitions[0].changed[0].x += BLOCK_DIFF.sizePx;
+  near.transitions[0].changed[0].width -= BLOCK_DIFF.sizePx;
+  near.transitions[0].changed[1].height += BLOCK_DIFF.sizePx;
+  near.transitions[0].clickAt.x += 3;
+  near.scrollFrames[0].scroll += SCROLL.rowStridePx;
+  near.roi.width += ROI_DETECTION.fullFrameSizeSlackPx;
+  near.cursorFramesUs[0] -= TOLERANCE.timeUs;
+  assert.deepStrictEqual(compareTolerant(near, video), []);
+
+  const nearSteps = clone(steps);
+  const click = nearSteps['click on a labelled button and typed text'].steps[0];
+  click.span.endUs += TOLERANCE.timeUs;
+  click.target.box[0] += 0.015;
+  nearSteps['click on a labelled button and typed text'].evidenceReasons[1][1] += TOLERANCE.timeUs;
+  assert.deepStrictEqual(compareTolerant(nearSteps, steps), []);
+
+  // 落ちる: 許容幅を超える、または判断に関わる構造が変わる
+  const fails = (mutate: (v: Loose) => void, base: unknown, source: Loose, pattern: RegExp) => {
+    const changed = clone(source);
+    mutate(changed);
+    const differences = compareTolerant(changed, base);
+    assert.ok(differences.length > 0 && pattern.test(differences.join('\n')), '検出できませんでした: ' + pattern + ' / ' + differences.join('\n'));
+  };
+  fails((v) => { v.states[1].endUs += 2 * TOLERANCE.timeUs; }, video, video, /states\[1\]\.endUs/);
+  fails((v) => { v.transitions[0].changed[0].x += 2 * BLOCK_DIFF.sizePx; }, video, video, /changed\[0\]\.left/);
+  fails((v) => { v.transitions[0].clickAt.y += MERGE.settleSamePointPx + 1; }, video, video, /clickAt\.y/);
+  fails((v) => { v.transitions[0].typing = true; }, video, video, /typing/);
+  fails((v) => { v.transitions.pop(); }, video, video, /transitions: 要素数/);
+  fails((v) => { v.capture = 'camera'; }, video, video, /capture/);
+  fails((v) => { v.roi.x += ROI_DETECTION.fullFrameSizeSlackPx + 1; }, video, video, /roi\.left/);
+  const name = 'click on a labelled button and typed text';
+  fails((v) => { v[name].steps[0].action = 'fill'; }, steps, steps, /action/);
+  fails((v) => { v[name].steps.pop(); }, steps, steps, /steps: 要素数/);
+  fails((v) => { v[name].steps[0].target.name = 'Cancel'; }, steps, steps, /target\.name/);
+  fails((v) => { v[name].steps[1].value.text = 'World'; }, steps, steps, /value\.text/);
+  fails((v) => { v[name].steps[0].source = '未確認'; }, steps, steps, /source/);
+  fails((v) => { v[name].steps[0].expect[0].target.text = 'Failed'; }, steps, steps, /expect/);
+  fails((v) => { v[name].notices.push('追加'); }, steps, steps, /notices: 要素数/);
+  fails((v) => { v[name].steps[0].target.box[1] += 0.1; }, steps, steps, /box\.top/);
 });

@@ -1,4 +1,7 @@
 {
+  "generatedWith": {
+    "ffmpeg": "8.1.2"
+  },
   "roi": {
     "x": 80,
     "y": 40,
