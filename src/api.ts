@@ -8,16 +8,26 @@ import files from '@fastify/static';
 import { Type, type Static } from 'typebox';
 import { Problem, messageOf, type Config } from './config.js';
 import {
-  editKnowledgeSchema, modes, projectInput, roles, transcriptInput, type DocumentLayout, type Evidence, type KnowledgeInput,
-  type Mode, type ProjectInput, type Role, type TranscriptInput,
+  captureKinds, editKnowledgeSchema, editScenarioSchema, jobScopes, modes, paramNamePattern, projectInput, providerKinds, roles,
+  screenSettingsSchema, secretInfoInput, secretValueInput, transcriptInput,
+  type CaptureKind, type DocumentLayout, type Evidence, type KnowledgeInput, type Mode, type ProjectInput, type ProviderKind,
+  type Role, type ScenarioInput, type SecretInfoInput, type TranscriptInput,
 } from './contracts.js';
-import { formats, snapshot, templates, writeReport, type Format, type Template } from './export.js';
+import { lintScenario } from './codegen.js';
+import { formats, generateScenario, guardSecrets, snapshot, templates, writeReport, writeScenario, type Format, type Template } from './export.js';
 import {
   assetDir, containedPath, cutClip, cutOriginalAudio, ffmpegBase, frameAt, framePosition, ingest, waveform,
 } from './media.js';
 import { run } from './process.js';
 import { localModel } from './providers.js';
+import { registerPeopleRoutes } from './people-api.js';
+import { invalidateSecretExposure } from './presentation/facts.js';
+import { registerPresentationRoutes } from './presentation/api.js';
+import { assetCacheDir } from './presentation/assets.js';
+import { enqueueVerify } from './pipeline.js';
+import { detectRoi } from './screen.js';
 import { Store, type Asset, type SearchHit, type StoredEvidence, type Term } from './store.js';
+import { openVault, projectRedactor, type Vault } from './vault.js';
 
 const strict = { additionalProperties: false };
 const stringId = Type.String({ minLength: 1, maxLength: 100 });
@@ -28,7 +38,8 @@ const optId = Type.Union([stringId, Type.Null()]);
 const section = Type.Object({ startUs: clock, endUs: clock }, strict);
 const jobInput = Type.Object({
   mode: modeSchema,
-  scope: Type.Optional(Type.Union(['all', 'audio', 'visual', 'knowledge', 'alignment'].map((value) => Type.Literal(value)))),
+  // verify は対象（シナリオ・版・パラメータ）が必要なため、専用の経路（/api/scenarios/:scenario/verify）からだけ追加できる。
+  scope: Type.Optional(Type.Union(jobScopes.filter((value) => value !== 'verify').map((value) => Type.Literal(value)))),
   section: Type.Optional(section),
 }, strict);
 const evidenceInput = Type.Object({
@@ -50,6 +61,15 @@ const termSchema = Type.Object({
   approved: Type.Boolean(),
 }, strict);
 const termsInput = Type.Object({ terms: Type.Array(termSchema, { maxItems: 1000 }) }, strict);
+const originPattern = '^https?://[^/\\s?#@]+$';
+const originList = (limit: number) => Type.Array(Type.String({ pattern: originPattern, maxLength: 200 }), { maxItems: limit, uniqueItems: true });
+const secretName = Type.String({ pattern: paramNamePattern });
+const verifyInput = Type.Object({
+  revision: stringId,
+  parameters: Type.Record(secretName, Type.String({ maxLength: 2000 }), { maxProperties: 60 }),
+  headed: Type.Boolean(), allowDestructive: Type.Boolean(), mode: Type.Optional(modeSchema),
+}, strict);
+const scenarioExportQuery = Type.Object({ audience: Type.Optional(Type.Enum(['review', 'approved'])) }, strict);
 const daysValue = Type.Integer({ minimum: 1, maximum: 36500 });
 const exportQuery = Type.Object({
   audience: Type.Optional(Type.Enum(['review', 'approved'])),
@@ -105,7 +125,7 @@ async function serveMedia(request: FastifyRequest, reply: FastifyReply, path: st
   return reply.send(createReadStream(path));
 }
 
-export function createApi(config: Config, store: Store, webRoot = resolve('web/dist')) {
+export function createApi(config: Config, store: Store, webRoot = resolve('web/dist'), vault: Vault = openVault(config)) {
   const app = Fastify({ logger: false, trustProxy: false, bodyLimit: 4 * 1024 ** 2, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
   const sessions = new Map<string, { actor: string; expires: number }>();
   function tokenOf(req: FastifyRequest) {
@@ -173,11 +193,21 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     reply.header('Set-Cookie', 'ki_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
     return { ok: true };
   });
+  const generation = !!(config.llmUrl && config.llmModel || config.knowledgeModel && (config.knowledgeMlx ? config.mlxPython : config.python));
+  const redactorFor = (project: string) => projectRedactor(vault, project, store.secretInfos(project).map((secret) => secret.name));
+  /** 登録済みの秘密情報の値を含む本文は保存しない。 */
+  async function rejectSecrets(project: string, value: unknown) {
+    if ((await redactorFor(project)).containsValue(value).length) {
+      throw new Problem(422, '本文に登録済みの秘密情報の値が含まれています。値を取り除き、秘密情報の名前（伏字）で参照してください。');
+    }
+  }
   app.get('/api/capabilities', async (req) => {
     const user = actor(req);
-    return { fast: !!config.asrUrl || (existsSync(config.whisperBin) && existsSync(config.whisperModel)),
+    return { screen: { ocr: !!(config.python && config.ocrModel), vision: !!(config.python && config.visionModel),
+        vault: vault.kind, llm: generation },
+      fast: !!config.asrUrl || (existsSync(config.whisperBin) && existsSync(config.whisperModel)),
       temporal: !!config.python, aligner: !!(config.python && config.alignmentModel),
-      generation: !!(config.llmUrl && config.llmModel || config.knowledgeModel && (config.knowledgeMlx ? config.mlxPython : config.python)),
+      generation,
       search: !!(config.python && (config.embeddingModel || config.rerankerModel)), maxBytes: config.maxUploadBytes,
       origins: Array.from(config.permitted), organization: config.organizationAdmins.has(user) };
   });
@@ -196,9 +226,9 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     store.grant(req.params.project, actor(req), req.body.actor, req.body.role);
     return { ok: true };
   });
-  app.put<{ Params: { project: string }; Body: { origin: string; kind: 'audio' | 'transcript'; allow: boolean } }>(
+  app.put<{ Params: { project: string }; Body: { origin: string; kind: ProviderKind; allow: boolean } }>(
     '/api/projects/:project/provider-permissions', { schema: { body: Type.Object({
-      origin: Type.String({ maxLength: 240 }), kind: Type.Union([Type.Literal('audio'), Type.Literal('transcript')]), allow: Type.Boolean(),
+      origin: Type.String({ maxLength: 240 }), kind: Type.Union(providerKinds.map((kind) => Type.Literal(kind))), allow: Type.Boolean(),
     }, strict) } }, async (req) => {
       const origin = req.body.origin;
       if (!config.permitted.has(origin)) throw new Problem(403, '管理者が許可したProviderの接続先を指定してください。');
@@ -221,8 +251,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   });
   app.get<{ Params: { project: string } }>('/api/projects/:project/assets', async (req) =>
     store.listAssets(req.params.project, actor(req)).map(publicAsset));
-  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string } }>('/api/projects/:project/assets', {
-    schema: { querystring: Type.Object({ mode: Type.Optional(modeSchema), consent: Type.Literal('yes') }, strict) },
+  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind } }>('/api/projects/:project/assets', {
+    schema: { querystring: Type.Object({
+      mode: Type.Optional(modeSchema), consent: Type.Literal('yes'), capture: Type.Optional(Type.Enum(captureKinds)),
+    }, strict) },
   }, async (req, reply) => {
     const name = actor(req);
     const project = req.params.project;
@@ -235,7 +267,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       const part = await req.file();
       if (!part) throw new Problem(400, 'メディアファイルを選んでください。');
       const input = await ingest(config, id, part.filename, part.file, () => part.file.truncated, controller.signal);
-      const value = store.registerAsset(project, name, id, input, req.query.mode || 'Fast');
+      const value = store.registerAsset(project, name, id, input, req.query.mode || 'Fast', req.query.capture || 'camera');
       return reply.code(201).send({ asset: publicAsset(value.asset), job: value.job });
     } catch (error) {
       await rm(assetDir(config, id), { recursive: true, force: true });
@@ -273,7 +305,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       jobs: role === 'viewer' ? [] : store.jobs(asset.id),
       stages: role === 'viewer' ? [] : store.stageRuns(asset.id),
       transcripts: role === 'viewer' ? transcript.filter((entry) => quotes.has(entry.id)).map((entry) => ({
-        ...entry, parent: null, segments: entry.segments.filter((segment) => quotes.get(entry.id)!.has(segment.id)),
+        ...entry, parent: null, segments: entry.segments.filter((segment) => quotes.get(entry.id)!.has(segment.id)).map(({ speaker: _speaker, ...segment }) => segment),
       })) : transcript,
       evidence: store.evidence(asset.id).filter((entry) => !approved || approved.has(entry.id)).map(publicEvidence),
       items, layout: role === 'viewer' ? { ...layout, introduction: '', order: layout.order.filter((id) => items.some((item) => item.id === id)) } : layout,
@@ -284,6 +316,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const asset = store.deleteAsset(req.params.asset, actor(req));
     try {
       await rm(assetDir(config, asset.id), { recursive: true, force: true });
+      await rm(assetCacheDir(join(config.dataDir, 'render-cache'), asset.id), { recursive: true, force: true });
       store.purged(asset.id);
       return { ok: true, purgePending: false };
     } catch { return { ok: true, purgePending: true }; }
@@ -353,13 +386,22 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   for (const operation of ['cancel', 'retry'] as const) {
     app.post<{ Params: { job: string } }>('/api/jobs/:job/' + operation, async (req) => {
       const job = store.job(req.params.job);
-      store.assetFor(job.assetId, actor(req), 'editor');
+      // 破壊的操作を許した検証の再実行は、許可と同じく所有者に限る
+      const role = operation === 'retry' && job.scope === 'verify' && job.target?.allowDestructive ? 'owner' : 'editor';
+      store.assetFor(job.assetId, actor(req), role);
       return store[operation](job.id);
     });
   }
   app.put<{ Params: { asset: string }; Body: TranscriptInput }>('/api/assets/:asset/transcript', {
     schema: { body: transcriptInput },
-  }, async (req) => store.saveTranscript(req.params.asset, actor(req), req.body));
+  }, async (req) => {
+    const user = actor(req);
+    const asset = store.assetFor(req.params.asset, user, 'editor');
+    // 人の編集にも値が混ざりうるため、保存の前に伏字にする。
+    const redactor = await redactorFor(asset.projectId);
+    const input = redactor.empty ? req.body : { ...req.body, segments: redactor.segments(req.body.segments).segments };
+    return store.saveTranscript(asset.id, user, input);
+  });
   app.post<{ Params: { asset: string; transcript: string }; Body: { base: string | null } }>(
     '/api/assets/:asset/transcripts/:transcript/adopt',
     { schema: { body: Type.Object({ base: optId }, strict) } },
@@ -450,10 +492,18 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   });
 
   app.post<{ Params: { asset: string }; Body: KnowledgeInput }>('/api/assets/:asset/knowledge', { schema: { body: editKnowledgeSchema } },
-    async (req, reply) => reply.code(201).send(store.saveKnowledge(req.params.asset, actor(req), req.body)));
+    async (req, reply) => {
+      const user = actor(req);
+      await rejectSecrets(store.assetFor(req.params.asset, user, 'editor').projectId, req.body.body);
+      return reply.code(201).send(store.saveKnowledge(req.params.asset, user, req.body));
+    });
   app.put<{ Params: { asset: string; item: string }; Body: KnowledgeInput }>('/api/assets/:asset/knowledge/:item',
     { schema: { body: editKnowledgeSchema } },
-    async (req) => store.saveKnowledge(req.params.asset, actor(req), req.body, req.params.item));
+    async (req) => {
+      const user = actor(req);
+      await rejectSecrets(store.assetFor(req.params.asset, user, 'editor').projectId, req.body.body);
+      return store.saveKnowledge(req.params.asset, user, req.body, req.params.item);
+    });
   app.get<{ Params: { item: string } }>('/api/knowledge/:item/revisions', async (req) => {
     const item = store.item(req.params.item);
     store.assetFor(item.assetId, actor(req), 'editor');
@@ -538,12 +588,121 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       params: Type.Object({ asset: stringId, format: Type.Union(formats.map((value) => Type.Literal(value))) }, strict),
       querystring: exportQuery,
     } }, async (req, reply) => {
-      const report = await writeReport(config, store, req.params.asset, actor(req), req.params.format, exportOptions(req.query));
+      const report = await writeReport(config, store, req.params.asset, actor(req), req.params.format, exportOptions(req.query), vault);
       const stream = report.stream();
       stream.once('close', () => { void report.cleanup(); });
       return reply.type(report.mime).header('Content-Length', String(report.size))
         .header('Content-Disposition', 'attachment; filename="knowledge-interview.' + req.params.format + '"').send(stream);
     },
   );
+  // -------------------------------------------------------------------------
+  // 画面操作の習得
+  // -------------------------------------------------------------------------
+  app.put<{ Params: { asset: string }; Body: { capture: CaptureKind; settings: { roi: NonNullable<Asset['screen']['roi']> | null } } }>(
+    '/api/assets/:asset/screen', { schema: { body: Type.Object({ capture: Type.Enum(captureKinds), settings: screenSettingsSchema }, strict) } },
+    async (req) => publicAsset(store.setScreen(req.params.asset, actor(req), req.body.capture, req.body.settings)));
+  app.post<{ Params: { asset: string } }>('/api/assets/:asset/screen/detect', async (req) => {
+    const asset = store.assetFor(req.params.asset, actor(req), 'editor');
+    if (!asset.info.video) throw new Problem(422, '映像のある素材を選んでください。');
+    const signal = AbortSignal.timeout(120_000);
+    return { roi: await detectRoi(config, containedPath(assetDir(config, asset.id), asset.path), asset.info, signal) };
+  });
+
+  app.get<{ Params: { asset: string } }>('/api/assets/:asset/scenarios', async (req) => {
+    const user = actor(req);
+    const asset = store.assetFor(req.params.asset, user);
+    return store.access(asset.projectId, user) === 'viewer' ? store.publicScenarioItems(asset.id) : store.scenarios(asset.id);
+  });
+  app.post<{ Params: { asset: string }; Body: ScenarioInput }>('/api/assets/:asset/scenarios', { schema: { body: editScenarioSchema } },
+    async (req, reply) => {
+      const user = actor(req);
+      await rejectSecrets(store.assetFor(req.params.asset, user, 'editor').projectId, req.body.body);
+      return reply.code(201).send(store.saveScenario(req.params.asset, user, req.body));
+    });
+  app.put<{ Params: { asset: string; scenario: string }; Body: ScenarioInput }>('/api/assets/:asset/scenarios/:scenario',
+    { schema: { body: editScenarioSchema } }, async (req) => {
+      const user = actor(req);
+      await rejectSecrets(store.assetFor(req.params.asset, user, 'editor').projectId, req.body.body);
+      return store.saveScenario(req.params.asset, user, req.body, req.params.scenario);
+    });
+  app.delete<{ Params: { scenario: string } }>('/api/scenarios/:scenario', async (req, reply) => {
+    store.deleteScenario(req.params.scenario, actor(req));
+    return reply.code(204).send();
+  });
+  app.get<{ Params: { scenario: string } }>('/api/scenarios/:scenario/revisions', async (req) => {
+    store.scenarioFor(req.params.scenario, actor(req), 'editor');
+    return store.scenarioRevisions(req.params.scenario);
+  });
+  app.post<{ Params: { scenario: string }; Body: { revision: string } }>('/api/scenarios/:scenario/approve',
+    { schema: { body: Type.Object({ revision: stringId }, strict) } }, async (req) => {
+      const { item, asset } = store.scenarioFor(req.params.scenario, actor(req), 'reviewer');
+      const problems: string[] = [];
+      if (item.draftId === req.body.revision) {
+        const body = item.draft.body;
+        if ((await redactorFor(asset.projectId)).containsValue(body).length) {
+          problems.push('本文に登録済みの秘密情報の値が含まれています。');
+        }
+        problems.push(...lintScenario(body, store.secretInfos(asset.projectId).map((secret) => secret.name)));
+      }
+      return store.approveScenario(item.id, actor(req), req.body.revision, problems);
+    });
+
+  app.get<{ Params: { scenario: string }; Querystring: { revision?: string } }>('/api/scenarios/:scenario/code', {
+    schema: { querystring: Type.Object({ revision: Type.Optional(stringId) }, strict) },
+  }, async (req) => {
+    const { item, asset } = store.scenarioFor(req.params.scenario, actor(req), 'editor');
+    const revisionId = req.query.revision || item.draftId;
+    const { files, problems } = await generateScenario(store, item, asset, revisionId, revisionId === item.publishedId ? 'approved' : 'review');
+    guardSecrets(await redactorFor(asset.projectId), JSON.stringify(files));
+    return { files, problems };
+  });
+  app.get<{ Params: { scenario: string }; Querystring: { audience?: 'review' | 'approved' } }>('/api/scenarios/:scenario/export', {
+    schema: { querystring: scenarioExportQuery },
+  }, async (req, reply) => {
+    const output = await writeScenario(config, store, req.params.scenario, actor(req), req.query.audience || 'approved', vault);
+    const stream = output.stream();
+    stream.once('close', () => { void output.cleanup(); });
+    return reply.type('application/zip').header('Content-Length', String(output.size))
+      .header('Content-Disposition', 'attachment; filename="' + output.filename + '"').send(stream);
+  });
+  app.post<{ Params: { scenario: string }; Body: Static<typeof verifyInput> }>('/api/scenarios/:scenario/verify', {
+    schema: { body: verifyInput },
+  }, async (req, reply) => reply.code(202).send(await enqueueVerify(config, store, vault, actor(req), req.params.scenario, req.body)));
+  app.get<{ Params: { scenario: string } }>('/api/scenarios/:scenario/runs', async (req) => {
+    store.scenarioFor(req.params.scenario, actor(req), 'editor');
+    return store.scenarioRuns(req.params.scenario);
+  });
+
+  const secretRoute = '/api/projects/:project/secrets/:name';
+  const secretParams = Type.Object({ project: stringId, name: secretName }, strict);
+  app.get<{ Params: { project: string } }>('/api/projects/:project/secrets', async (req) => store.secrets(req.params.project, actor(req)));
+  app.put<{ Params: { project: string; name: string }; Body: SecretInfoInput }>(secretRoute, {
+    schema: { params: secretParams, body: secretInfoInput },
+  }, async (req) => store.putSecret(req.params.project, actor(req), req.params.name, req.body));
+  app.put<{ Params: { project: string; name: string }; Body: { value: string } }>(secretRoute + '/value', {
+    schema: { params: secretParams, body: secretValueInput },
+  }, async (req, reply) => {
+    const user = actor(req);
+    store.secretFor(req.params.project, user, req.params.name);
+    await vault.set(req.params.project, req.params.name, req.body.value);
+    store.markSecretSet(req.params.project, user, req.params.name);
+    await invalidateSecretExposure(store, vault, req.params.project);
+    return reply.code(204).send();
+  });
+  app.delete<{ Params: { project: string; name: string } }>(secretRoute, { schema: { params: secretParams } }, async (req, reply) => {
+    const user = actor(req);
+    store.secretFor(req.params.project, user, req.params.name);
+    if (vault.kind !== 'env') await vault.remove(req.params.project, req.params.name);
+    store.deleteSecret(req.params.project, user, req.params.name);
+    return reply.code(204).send();
+  });
+  app.get<{ Params: { project: string } }>('/api/projects/:project/verify-origins', async (req) =>
+    ({ origins: store.verifyOrigins(req.params.project, actor(req)) }));
+  app.put<{ Params: { project: string }; Body: { origins: string[] } }>('/api/projects/:project/verify-origins', {
+    schema: { body: Type.Object({ origins: originList(20) }, strict) },
+  }, async (req) => ({ origins: store.setVerifyOrigins(req.params.project, actor(req), req.body.origins) }));
+
+  registerPeopleRoutes(app, config, store, actor);
+  registerPresentationRoutes(app, config, store, vault, actor);
   return app;
 }

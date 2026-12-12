@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>受注一覧</title><link rel="stylesheet" href="/app.css"></head>
+<body>
+<header>
+  <h1>受注一覧</h1>
+  <div><span id="who"></span> <button id="logout" type="button">ログアウト</button></div>
+</header>
+<main>
+  <section class="card">
+    <div class="row">
+      <div>
+        <label for="query">検索</label>
+        <input id="query" type="text" placeholder="受注番号・顧客名">
+      </div>
+      <button class="secondary" id="search" type="button">{{search}}</button>
+    </div>
+    <table aria-label="受注">
+      <thead><tr><th>受注番号</th><th>顧客</th><th>数量</th><th>操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" hidden>該当する受注はありません</p>
+  </section>
+  <section class="card">
+    <h2>メモ</h2>
+    <iframe title="メモ" src="/memo.html"></iframe>
+  </section>
+</main>
+<dialog id="editor" aria-label="数量の編集">
+  <h2>数量の編集</h2>
+  <p id="editing"></p>
+  <label for="quantity">数量</label>
+  <input id="quantity" type="text" inputmode="numeric">
+  <p id="problem" class="error" role="alert" hidden>数量は1以上の整数で入力してください</p>
+  <div class="buttons">
+    <button class="primary" id="save" type="button">{{save}}</button>
+    <button class="secondary" id="cancel" type="button">キャンセル</button>
+  </div>
+</dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script>
+  if (!localStorage.getItem('demo.user')) location.href = '/login.html';
+  document.getElementById('who').textContent = localStorage.getItem('demo.user') + ' さん';
+  const orders = [
+    { id: 'A-1001', customer: '東京商事', quantity: 10 },
+    { id: 'A-1002', customer: '大阪工業', quantity: 5 },
+    { id: 'A-1003', customer: '名古屋電機', quantity: 20 },
+  ];
+  let filter = '';
+  let editing = null;
+  const rows = document.getElementById('rows');
+  const toast = (message) => {
+    const element = document.getElementById('toast');
+    element.textContent = message;
+    element.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { element.hidden = true; }, 3500);
+  };
+  function render() {
+    rows.replaceChildren();
+    const shown = orders.filter((o) => !filter || o.id.includes(filter) || o.customer.includes(filter));
+    for (const order of shown) {
+      const tr = document.createElement('tr');
+      for (const text of [order.id, order.customer, String(order.quantity)]) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.append(td);
+      }
+      const actions = document.createElement('td');
+      actions.className = 'actions';
+      const edit = document.createElement('button');
+      edit.className = 'secondary';
+      edit.textContent = '編集';
+      edit.addEventListener('click', () => {
+        editing = order;
+        document.getElementById('editing').textContent = order.id + ' ' + order.customer;
+        document.getElementById('quantity').value = String(order.quantity);
+        document.getElementById('problem').hidden = true;
+        document.getElementById('editor').showModal();
+      });
+      const remove = document.createElement('button');
+      remove.className = 'danger';
+      remove.textContent = '削除';
+      remove.addEventListener('click', () => {
+        if (confirm(order.id + ' を削除しますか？')) {
+          orders.splice(orders.indexOf(order), 1);
+          render();
+          toast('削除しました');
+        }
+      });
+      actions.append(edit, remove);
+      tr.append(actions);
+      rows.append(tr);
+    }
+    document.getElementById('empty').hidden = shown.length > 0;
+  }
+  document.getElementById('search').addEventListener('click', () => {
+    filter = document.getElementById('query').value.trim();
+    render();
+  });
+  document.getElementById('query').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') document.getElementById('search').click();
+  });
+  document.getElementById('save').addEventListener('click', () => {
+    const value = document.getElementById('quantity').value.trim();
+    if (!/^[1-9][0-9]*$/.test(value)) {
+      document.getElementById('problem').hidden = false;
+      return;
+    }
+    editing.quantity = Number(value);
+    document.getElementById('editor').close();
+    render();
+    toast('保存しました');
+  });
+  document.getElementById('cancel').addEventListener('click', () => document.getElementById('editor').close());
+  document.getElementById('logout').addEventListener('click', () => {
+    localStorage.removeItem('demo.user');
+    location.href = '/login.html';
+  });
+  render();
+</script>
+</body>
+</html>

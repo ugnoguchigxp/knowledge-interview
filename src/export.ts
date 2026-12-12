@@ -1,6 +1,7 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
@@ -8,9 +9,12 @@ import archiver from 'archiver';
 import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from 'docx';
 import { chromium } from 'playwright';
 import { Problem, type Config } from './config.js';
-import type { KnowledgeRevision, Segment } from './contracts.js';
+import { generateProject, lintScenario, type CodegenOptions, type GeneratedFile } from './codegen.js';
+import type { KnowledgeRevision, ScenarioItem, Segment } from './contracts.js';
 import { assetDir, containedPath } from './media.js';
+import type { Redactor } from './redact.js';
 import { Store, type Asset, type StoredEvidence } from './store.js';
+import { openVault, projectRedactor, type Vault } from './vault.js';
 
 export const formats = ['html', 'md', 'json', 'jsonl', 'csv', 'vtt', 'srt', 'pdf', 'docx', 'zip'] as const;
 export type Format = (typeof formats)[number];
@@ -54,6 +58,13 @@ const escape = (value: string) => value.replace(/[&<>"']/g, (s) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[s]!);
 const md = (value: string) => value.replace(/[\\`*_{}\[\]()#+.!<>|]/g, '\\$&').replace(/\r?\n/g, ' ');
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+
+/** 出力に登録済みの秘密情報の値が含まれていれば、出力を止める（422）。 */
+export function guardSecrets(redactor: Redactor, ...parts: (string | Uint8Array)[]) {
+  if (parts.some((part) => redactor.contains(part).length)) {
+    throw new Problem(422, '出力に登録済みの秘密情報の値が含まれているため、出力を中止しました。該当箇所を伏字にしてから出力してください。');
+  }
+}
 
 export function timecode(micros: number, separator = '.'): string {
   const millis = Math.max(0, Math.floor(micros / 1000));
@@ -281,7 +292,7 @@ async function pdf(config: Config, report: Report) {
   }
 }
 
-async function zip(config: Config, report: Report, stream: Writable) {
+async function zip(config: Config, report: Report, stream: Writable, redactor: Redactor) {
   const archive = archiver('zip', { zlib: { level: 5 } });
   archive.on('warning', (error) => archive.destroy(error));
   archive.on('error', (error) => stream.destroy(error));
@@ -290,15 +301,17 @@ async function zip(config: Config, report: Report, stream: Writable) {
   // Attach the listener before production so stream errors can't go unhandled.
   void done.catch(() => {});
   try {
-    archive.append(html(report), { name: 'index.html' });
-    archive.append(markdown(report), { name: 'report.md' });
-    archive.append(json(publicJson(report)), { name: 'knowledge.json' });
-    archive.append(json({ version: 1, title: report.title, generatedAt: report.generatedAt, audience: report.options.audience,
-      original: report.originalFile, entrypoint: 'index.html', references: 'evidence/source-mapping.json' }), { name: 'manifest.json' });
-    archive.append(subtitles(report, false), { name: 'transcript.vtt' });
-    archive.append(json(report.segments), { name: 'transcript.json' });
-    archive.append(json(report.items.flatMap(({ id, revision }) => revision.body.questions.map((text) => ({ id, text })))), { name: 'questions.json' });
-    archive.append(json(publicJson(report).evidence), { name: 'evidence/source-mapping.json' });
+    // 圧縮前の本文を検査する（圧縮後のバイト列では値を照合できない）。
+    const add = (content: string, name: string) => { guardSecrets(redactor, content); archive.append(content, { name }); };
+    add(html(report), 'index.html');
+    add(markdown(report), 'report.md');
+    add(json(publicJson(report)), 'knowledge.json');
+    add(json({ version: 1, title: report.title, generatedAt: report.generatedAt, audience: report.options.audience,
+      original: report.originalFile, entrypoint: 'index.html', references: 'evidence/source-mapping.json' }), 'manifest.json');
+    add(subtitles(report, false), 'transcript.vtt');
+    add(json(report.segments), 'transcript.json');
+    add(json(report.items.flatMap(({ id, revision }) => revision.body.questions.map((text) => ({ id, text })))), 'questions.json');
+    add(json(publicJson(report).evidence), 'evidence/source-mapping.json');
     archive.append(await docx(config, report), { name: 'report.docx' });
     archive.append(await pdf(config, report), { name: 'report.pdf' });
     for (const e of report.evidence) archive.file(containedPath(assetDir(config, e.assetId), e.path), { name: mediaName(e) });
@@ -315,9 +328,16 @@ async function zip(config: Config, report: Report, stream: Writable) {
 
 export async function writeReport(
   config: Config, store: Store, assetId: string, actor: string, format: Format, options: ReportOptions,
+  vault: Vault = openVault(config),
 ) {
   if (options.includeOriginal && format !== 'zip') throw new Problem(400, '原本はKnowledge Packageに同梱できます。');
   const report = snapshot(store, assetId, actor, options);
+  const redactor = await projectRedactor(vault, report.asset.projectId, store.secretInfos(report.asset.projectId).map((s) => s.name));
+  // docx・pdf・zipは圧縮されるため、元になる本文を先に検査する。
+  guardSecrets(redactor, JSON.stringify({
+    title: report.title, introduction: report.introduction, name: report.asset.name,
+    items: report.items.map((entry) => entry.revision.body), segments: report.segments, evidence: report.evidence.map((e) => e.reason),
+  }));
   const dir = await mkdtemp(join(tmpdir(), 'ki-export-'));
   const path = join(dir, 'report.' + format);
   const cleanup = () => rm(dir, { recursive: true, force: true });
@@ -341,13 +361,95 @@ export async function writeReport(
       case 'docx': await writeFile(path, await docx(config, report)); break;
       case 'pdf': await writeFile(path, await pdf(config, report)); break;
       case 'zip': {
-        const { createWriteStream } = await import('node:fs');
-        await zip(config, report, createWriteStream(path, { mode: 0o600 }));
+        await zip(config, report, createWriteStream(path, { mode: 0o600 }), redactor);
         break;
       }
     }
+    if (!['docx', 'pdf', 'zip'].includes(format)) guardSecrets(redactor, await readFile(path));
     recheck(store, report, actor);
     return { path, mime: mime[format], size: (await stat(path)).size, cleanup, stream: () => createReadStream(path) };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+let runtimeText: Promise<string> | undefined;
+/** 生成するプロジェクトに同梱する ki-runtime.ts。ビルド後（dist/src）とtsx実行（src）の両方で探す。 */
+function runtimeSource() {
+  runtimeText ??= (async () => {
+    for (const path of ['../../runtime/ki-runtime.ts', '../runtime/ki-runtime.ts']) {
+      const file = fileURLToPath(new URL(path, import.meta.url));
+      if (existsSync(file)) return readFile(file, 'utf8');
+    }
+    throw new Problem(500, '実行補助（ki-runtime.ts）が見つかりません。');
+  })();
+  runtimeText.catch(() => { runtimeText = undefined; });
+  return runtimeText;
+}
+
+/** シナリオの版からPlaywrightのプロジェクトを生成する。生成できない場合は files が空で、理由が problems に入る。 */
+export async function generateScenario(
+  store: Store, item: ScenarioItem, asset: Asset, revisionId: string, audience: CodegenOptions['audience'],
+) {
+  const revision = store.scenarioRevisionOf(item.id, revisionId);
+  const secrets = store.secretInfos(asset.projectId);
+  const problems = lintScenario(revision.body, secrets.map((secret) => secret.name));
+  let files: GeneratedFile[] = [];
+  try {
+    files = generateProject(revision.body, {
+      scenarioId: item.id, revisionId: revision.id, projectId: asset.projectId, sourceName: asset.name, audience,
+      secrets: secrets.map(({ name, kind, origins, passwordOnly }) => ({ name, kind, origins, passwordOnly })),
+      generatedAt: new Date().toISOString(),
+    }, await runtimeSource());
+  } catch (error) {
+    if (error instanceof Problem) throw error;
+    if (!problems.length) problems.push('コードを生成できませんでした。');
+  }
+  return { revision, files, problems };
+}
+
+/**
+ * シナリオのZIP（生成コード一式。review は前後の証拠画像を evidence/ に含む）を一時ファイルに作る。
+ * 圧縮の前に各ファイルを登録済みの秘密情報の値で検査し、見つかれば出力しない。
+ */
+export async function writeScenario(
+  config: Config, store: Store, scenarioId: string, actor: string, audience: 'review' | 'approved', vault: Vault = openVault(config),
+) {
+  const role = audience === 'review' ? 'editor' : 'viewer';
+  const { item, asset } = store.scenarioFor(scenarioId, actor, role);
+  if (audience === 'approved' && !item.publishedId) throw new Problem(409, '承認済みの操作手順がありません。');
+  const { revision, files, problems } = await generateScenario(store, item, asset, audience === 'approved' ? item.publishedId! : item.draftId, audience);
+  if (!files.length) throw new Problem(422, 'コードを生成できません。' + problems.join(' '));
+  const images: { name: string; path: string }[] = [];
+  if (audience === 'review') {
+    const stored = new Map(store.evidence(asset.id).map((entry) => [entry.id, entry]));
+    for (const [index, step] of revision.body.steps.entries()) for (const side of ['before', 'after'] as const) {
+      const entry = step.evidence[side] ? stored.get(step.evidence[side]!) : undefined;
+      // ZIPの項目名に利用者が編集できるIDを使わない（../ による展開先外への書き込みを防ぐ）
+      const label = String(index + 1).padStart(3, '0') + '-' + step.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+      if (entry?.kind === 'image') images.push({ name: 'evidence/' + label + '-' + side + '.png', path: containedPath(assetDir(config, asset.id), entry.path) });
+    }
+  }
+  const redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map((secret) => secret.name));
+  for (const file of files) guardSecrets(redactor, file.path, file.content);
+  const dir = await mkdtemp(join(tmpdir(), 'ki-scenario-'));
+  const path = join(dir, 'scenario.zip');
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  try {
+    const out = createWriteStream(path, { mode: 0o600 });
+    const done = finished(out);
+    void done.catch(() => {});
+    const archive = archiver('zip', { zlib: { level: 5 } });
+    archive.on('error', (error) => out.destroy(error));
+    archive.pipe(out);
+    for (const file of files) archive.append(file.content, { name: file.path });
+    for (const image of images) archive.file(image.path, { name: image.name });
+    await archive.finalize();
+    await done;
+    store.scenarioFor(scenarioId, actor, role);
+    return { path, mime: 'application/zip', size: (await stat(path)).size, cleanup, stream: () => createReadStream(path),
+      filename: 'scenario-' + item.id.slice(0, 8) + '-' + audience + '.zip' };
   } catch (error) {
     await cleanup();
     throw error;

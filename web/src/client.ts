@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import type {
-  CandidateGroup, DocumentLayout, Evidence, Job, KnowledgeItem, MediaInfo, ProjectInput, Role, StageRun, Transcript,
+  CandidateGroup, CaptureKind, DocumentLayout, Evidence, Job, KnowledgeItem, MediaInfo, ProjectInput, Role, ScreenSettings,
+  StageRun, Transcript,
+} from '../../src/contracts.js';
+
+export type {
+  CaptureKind, Role, ScenarioBody, ScenarioItem, ScenarioParameter, ScenarioRevision, ScenarioRun, ScreenSettings, SecretInfo,
+  SecretInfoInput, Step, StepRunResult, StepValue, Target, Expectation,
 } from '../../src/contracts.js';
 
 export type Project = Required<ProjectInput> & {
@@ -9,6 +15,7 @@ export type Project = Required<ProjectInput> & {
 export type Asset = {
   id: string; projectId: string; name: string; sha256: string; size: number; createdAt: string; info: MediaInfo;
   playbackReady: boolean; playbackOffsetUs: number; transcriptId: string | null; groups: CandidateGroup[];
+  capture?: CaptureKind; screen?: ScreenSettings;
 };
 export type Detail = {
   asset: Asset; role: Role; jobs: Job[]; transcripts: Transcript[]; evidence: Evidence[]; items: KnowledgeItem[];
@@ -23,6 +30,7 @@ export type Hit = {
 export type Capabilities = {
   fast: boolean; temporal: boolean; aligner: boolean; generation: boolean; search: boolean;
   maxBytes: number; origins?: string[]; organization?: boolean;
+  screen?: { ocr: boolean; vision: boolean; vault: 'keyring' | 'file' | 'env' | 'memory'; llm: boolean };
 };
 export type Run = <T>(task: () => Promise<T>, done?: string) => Promise<T | undefined>;
 
@@ -36,6 +44,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = await response.json().catch(() => null) as { error?: string } | null;
     throw new RequestError(response.status, body?.error ?? '処理を続けられませんでした。');
   }
+  // 204 No Content（秘密情報の値の保存、削除など）は本文を持たない
+  if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as T;
   return response.json();
 }
 
@@ -61,10 +71,12 @@ export function useRemote<T>(url: string | null, version: string | number = 0) {
   return result?.url === url ? result : undefined;
 }
 
-export function upload(project: string, mode: string, file: File, progress: (value: number) => void) {
+export function upload(
+  project: string, mode: string, file: File, progress: (value: number) => void, capture: CaptureKind = 'camera',
+) {
   return new Promise<{ asset: Asset; job: Job }>((resolve, reject) => {
     const transport = new XMLHttpRequest();
-    transport.open('POST', '/api/projects/' + project + '/assets?mode=' + encodeURIComponent(mode) + '&consent=yes');
+    transport.open('POST', '/api/projects/' + project + '/assets?mode=' + encodeURIComponent(mode) + '&consent=yes&capture=' + capture);
     transport.responseType = 'json';
     transport.upload.onprogress = (event) => { if (event.lengthComputable) progress(event.loaded / event.total); };
     transport.onload = () => {
@@ -82,6 +94,8 @@ export function upload(project: string, mode: string, file: File, progress: (val
 export const assetUrl = (id: string) => '/api/assets/' + id;
 export const evidenceUrl = (id: string) => '/api/evidence/' + id;
 export const projectUrl = (id: string) => '/api/projects/' + id;
+export const scenarioUrl = (id: string) => '/api/scenarios/' + id;
+export const captureLabel: Record<CaptureKind, string> = { camera: 'カメラ映像', screen: '画面録画' };
 export const modeOptions = ['Fast', 'Balanced', 'High Accuracy'] as const;
 export const stageLabel: Record<Job['state'], string> = {
   queued: '待機中', running: '処理中', succeeded: '完了', failed: '失敗', cancelled: 'キャンセル済み',

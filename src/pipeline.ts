@@ -1,7 +1,8 @@
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { CandidateGroup, KnowledgeBody, Segment } from './contracts.js';
+import type { CandidateGroup, Job, KnowledgeBody, Mode, Segment, StepRunResult } from './contracts.js';
+import { paramNamePattern } from './contracts.js';
 import { Problem, messageOf, type Config } from './config.js';
 import {
   assetDir, containedPath, cutClip, cutOriginalAudio, extractFrames, ffmpegBase, inputArgs,
@@ -9,12 +10,20 @@ import {
 } from './media.js';
 import { run } from './process.js';
 import { generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
+import { conditionQuestions, parameterQuestions, runQuestions } from './learning.js';
+import { Redactor } from './redact.js';
+import { analyzeScreen, type OcrLine } from './steps.js';
 import { Store, type Asset, type ClaimedJob, type StoredEvidence } from './store.js';
+import { llmChooser, verifyScenario } from './verify.js';
+import { openVault, projectRedactor, type Vault } from './vault.js';
+import type { SecretPolicy } from '../runtime/ki-runtime.js';
 
 type Span = { startUs: number; endUs: number };
 type PlannedGroup = Omit<CandidateGroup, 'evidenceIds'> & { frames: FrameSample[] };
 type JobOptions = {
   signal?: AbortSignal; onError?: (error: unknown) => void;
+  /** 秘密情報の保管庫。省略時は設定（KI_VAULT）に従う */
+  vault?: Vault;
   onStage?: (stage: string, milliseconds: number, reused: boolean) => void;
 };
 const bounds = (startUs: number, endUs: number, durationUs: number): Span =>
@@ -408,7 +417,7 @@ async function cleanAttempts(config: Config, store: Store, job: ClaimedJob, ownT
     const prefix = job.id.slice(0, 8) + '-' + (ownTrialOnly ? job.token.slice(0, 8) + '-' : '');
     const transient = (await readdir(directory)).filter((path) =>
       !retained.has(path) && (path.startsWith('run-' + prefix) || path.startsWith('asr-' + prefix)));
-    await Promise.all(transient.map((path) => rm(containedPath(directory, path), { force: true })));
+    await Promise.all(transient.map((path) => rm(containedPath(directory, path), { force: true, recursive: true })));
   } catch { /* A deleted asset or directory may already have been collected. */ }
 }
 
@@ -421,8 +430,12 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
   }, 650);
   lease.unref();
   const notices: string[] = [];
+  let redactor = new Redactor([]);
   try {
     const asset = store.asset(job.assetId);
+    const vault = options.vault ?? openVault(config);
+    const secretNames = store.secretInfos(asset.projectId).map((secret) => secret.name);
+    redactor = await projectRedactor(vault, asset.projectId, secretNames);
     const directory = assetDir(config, asset.id);
     const original = containedPath(directory, asset.path);
     const prefix = 'run-' + job.id.slice(0, 8) + '-' + job.token.slice(0, 8);
@@ -447,17 +460,107 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       return result;
     }
 
-    const prepared = asset.prepared || await stage('media', '閲覧用メディアを作成', 10,
+    async function verifyStage() {
+      const target = job.target;
+      if (!target) throw new Problem(400, '検証の対象が指定されていません。');
+      const scenario = store.scenario(target.scenarioId);
+      if (scenario.assetId !== asset.id) throw new Problem(404, '操作手順が見つかりません。');
+      const revision = store.scenarioRevisionOf(scenario.id, target.revisionId);
+      const body = revision.body;
+      const infos = new Map(store.secretInfos(asset.projectId).map((secret) => [secret.name, secret]));
+      const allowedOrigins = store.allowedVerifyOrigins(asset.projectId, body);
+      if (!allowedOrigins.length) {
+        throw new Problem(422, '検証を許可された接続先がありません。プロジェクトの検証用接続先に、シナリオの接続先を登録してください。');
+      }
+      const policies: Record<string, SecretPolicy> = {};
+      for (const name of new Set([...body.secrets, ...body.parameters.filter((p) => p.kind === 'sensitive').map((p) => p.name)])) {
+        const info = infos.get(name);
+        if (!info) throw new Problem(422, '秘密情報 ' + name + ' がプロジェクトに登録されていません。');
+        // 方針に接続先がなければ、編集者が変えられるシナリオのoriginsではなく、所有者が許可した検証用接続先に限る
+        policies[name] = { origins: info.origins.length ? info.origins : allowedOrigins, passwordOnly: info.passwordOnly };
+      }
+      const recording: Record<string, { before?: string; after?: string }> = {};
+      const known = new Map(store.evidence(asset.id).map((entry) => [entry.id, entry]));
+      for (const step of body.steps) {
+        const [before, after] = [step.evidence.before, step.evidence.after].map((id) => id ? known.get(id) : undefined);
+        if (before || after) recording[step.id] = {
+          ...(before ? { before: containedPath(directory, before.path) } : {}),
+          ...(after ? { after: containedPath(directory, after.path) } : {}),
+        };
+      }
+      const authorize = (origin: string, kind: Parameters<Store['allowProvider']>[2]) => store.allowProvider(asset.projectId, origin, kind);
+      const ocr = config.python && config.ocrModel ? async (paths: string[]): Promise<OcrLine[][]> => {
+        const result = await localModel(config, 'ocr-lines', config.ocrModel!, { paths }, signal);
+        if (!Array.isArray(result) || result.length !== paths.length) throw new Error('ocr result');
+        return result.map((lines) => (Array.isArray(lines) ? lines : []).flatMap((line): OcrLine[] =>
+          typeof line?.text === 'string' && Array.isArray(line.box) && line.box.length === 4 && line.box.every(Number.isFinite)
+            ? [{ text: redactor.text(line.text), box: line.box, score: Number(line.score) || 0 }] : []));
+      } : undefined;
+      const outputDir = join(directory, prefix + '-verify');
+      await mkdir(outputDir, { recursive: true });
+      let finished = 0;
+      await stage('verify', '操作手順を検証', 20, async () => {
+        const output = await verifyScenario({
+          config, body, parameters: target.parameters, secretPolicies: policies,
+          resolveSecret: async (name) => name in policies ? vault.get(asset.projectId, name) : null,
+          allowedOrigins, headed: target.headed, allowDestructive: target.allowDestructive, redactor, recording, ocr,
+          choose: llmChooser(config, authorize), outputDir, signal,
+          onStep: () => { try { store.progress(job, '操作手順を検証', 20 + Math.round(70 * ++finished / body.steps.length)); } catch { /* 失効した試行は後で検出する */ } },
+        });
+        const images: StoredEvidence[] = [];
+        const results: StepRunResult[] = [];
+        for (const { screenshot, ...result } of output.results) {
+          let evidenceId: string | null = null;
+          if (screenshot) {
+            const id = randomUUID();
+            await rename(containedPath(outputDir, screenshot), containedPath(directory, id + '.png'));
+            const step = body.steps.find((entry) => entry.id === result.stepId);
+            images.push({ id, assetId: asset.id, kind: 'image', path: id + '.png', pts: null, timeBase: null,
+              startUs: step?.span?.startUs ?? 0, endUs: null, reason: '検証時の画面', parentId: null });
+            evidenceId = id;
+          }
+          results.push(redactor.json({ ...result, evidenceId }));
+        }
+        let questions = output.questions.map((question) => redactor.text(question));
+        try { questions = [...new Set([...questions, ...runQuestions(body, results)])]; } catch { notices.push('追加質問の候補を作成できませんでした。'); }
+        return { images, results, questions: questions.map((question) => question.slice(0, 500)).filter(Boolean).slice(0, 25) };
+      }, (value) => {
+        for (const entry of value.images) store.addEvidence(entry);
+        return store.addScenarioRun(job.id, scenario.id, revision.id, value.results, value.questions).id;
+      }, () => ['Playwright', config.python ? config.ocrModel : undefined]);
+      await rm(outputDir, { recursive: true, force: true });
+    }
+
+    // 録画のない会議の文字起こしは、知識候補の工程だけを実行する。
+    const textOnly = asset.info.format === 'transcript';
+    if (textOnly && job.scope !== 'knowledge') notices.push('文字起こしのみの素材のため、音声・映像の工程は省略しました。');
+    const prepared = textOnly || job.scope === 'verify' ? null : asset.prepared || await stage('media', '閲覧用メディアを作成', 10,
       () => prepareMedia(config, original, asset.info, directory, prefix, signal),
       (value) => {
         store.prepare(asset.id, value);
         return value;
       }, () => ['FFmpeg']);
 
+    if (job.scope === 'verify') {
+      await verifyStage();
+      signal.throwIfAborted();
+      store.finish(job, 'succeeded', null, [...new Set(notices.map((notice) => redactor.text(notice)))]);
+      return;
+    }
+
     let transcript = store.transcript(asset.id, asset.transcriptId);
-    if (job.scope === 'all' || job.scope === 'audio') {
+    if (prepared && (job.scope === 'all' || job.scope === 'audio')) {
       const id = await stage('speech', '文字起こし', 30,
-        () => analyzeAudio(config, store, job, asset, prepared, directory, prefix, signal, notices),
+        async () => {
+          // DBに値を残さないため、保存の前に伏字にする。
+          const value = await analyzeAudio(config, store, job, asset, prepared, directory, prefix, signal, notices);
+          const primary = redactor.segments(value.primary);
+          const candidate = redactor.segments(value.candidate);
+          if (primary.redacted.length || candidate.redacted.length) {
+            notices.push('登録済みの秘密情報に一致する発話 ' + primary.redacted.length + ' 件を伏字にしました。');
+          }
+          return { ...value, primary: primary.segments, candidate: candidate.segments };
+        },
         (value) => {
           const id = store.addTranscript(asset.id, value.primary, value.provider, value.timeSource, asset.transcriptId);
           if (value.candidate.length) store.addTranscript(asset.id, value.candidate, '部分再認識候補', value.timeSource, id, false);
@@ -465,7 +568,7 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
         }, (value) => [value.provider, job.mode === 'Fast' ? undefined : config.secondWhisperModel]);
       if (!transcript) transcript = store.transcript(asset.id, id);
     }
-    if ((job.scope === 'alignment' || (job.scope === 'all' && job.mode === 'High Accuracy')) && transcript?.segments.length && prepared.audio) {
+    if ((job.scope === 'alignment' || (job.scope === 'all' && job.mode === 'High Accuracy')) && transcript?.segments.length && prepared?.audio) {
       const base = transcript;
       const id = await stage('align', '語句時刻を照合', 46,
         () => aligned(config, containedPath(directory, prepared.audio!), base.segments, directory, prefix, job.section, signal, notices),
@@ -473,12 +576,33 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
         (value) => value ? [config.alignmentModel] : []);
       if (id) notices.push('語句時刻を照合した版を文字起こし候補に保存しました。');
     }
-    const allSegments = transcript?.segments || [];
+    // 秘密情報の登録が文字起こしより後でも、モデルへ渡す発話は常に伏字を通す。
+    const allSegments = redactor.segments(transcript?.segments || []).segments;
     const selected = job.section ? allSegments.filter((s) => s.endUs > job.section!.startUs && s.startUs < job.section!.endUs) : allSegments;
     let groups = asset.groups;
     let observations: [string, string[]][] = groups.flatMap((group) =>
       group.segmentId && group.observations?.length ? [[group.segmentId, group.observations]] : []);
-    if (job.scope === 'all' || job.scope === 'visual') {
+    const screenScope = job.scope === 'screen' || (job.scope === 'all' && asset.capture === 'screen');
+    if (prepared && screenScope) {
+      await stage('screen', '画面操作を解析', 58, async () => {
+        const result = await analyzeScreen({
+          config, asset, settings: asset.screen, original, segments: selected, mode: job.mode, directory, prefix, signal, notices,
+          redactor, secretNames, existing: store.evidence(asset.id),
+          authorize: (origin, kind) => store.allowProvider(asset.projectId, origin, kind),
+        });
+        const body = redactor.json(result.body);
+        let questions = body.questions;
+        try {
+          questions = [...new Set([...questions, ...conditionQuestions(body, selected), ...parameterQuestions(body)]
+            .map((question) => question.slice(0, 500)).filter(Boolean))].slice(0, 25);
+        } catch { notices.push('追加質問の候補を作成できませんでした。'); }
+        return { evidence: result.evidence, body: { ...body, questions } };
+      }, (value) => {
+        for (const entry of value.evidence) store.addEvidence(entry);
+        return store.addScenarioCandidate(asset.id, transcript?.id ?? null, value.body).id;
+      }, () => ['FFmpeg', ...(job.mode === 'Fast' ? [] : [config.python ? config.ocrModel : undefined, config.visionModel])]);
+    }
+    if (prepared && !screenScope && (job.scope === 'all' || job.scope === 'visual')) {
       const value = await stage('visual', '根拠画像とクリップを抽出', 58,
         () => buildEvidence(config, asset, prepared, original, selected, job.mode, directory, prefix, signal, notices,
           job.section, store.evidence(asset.id), humanQueries(store, asset.id, transcript?.id ?? null)),
@@ -526,13 +650,42 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       (value) => [value.generated ? config.llmModel || config.knowledgeModel : '発話・観測の引用']);
     }
     signal.throwIfAborted();
-    store.finish(job, 'succeeded', null, [...new Set(notices)]);
+    store.finish(job, 'succeeded', null, [...new Set(notices.map((notice) => redactor.text(notice)))]);
   } catch (error) {
     options.onError?.(error);
     const state = store.job(job.id).cancelRequested ? 'cancelled' : 'failed';
-    store.finish(job, state, messageOf(error), [...new Set(notices)]);
+    store.finish(job, state, redactor.text(messageOf(error)), [...new Set(notices.map((notice) => redactor.text(notice)))]);
   } finally {
     clearInterval(lease);
     await cleanAttempts(config, store, job, true);
   }
+}
+
+/**
+ * 検証ジョブを追加する。秘密情報は parameters に含められない。画面表示の検証はローカル構成でだけ使える。
+ */
+export async function enqueueVerify(config: Config, store: Store, vault: Vault, actor: string, scenarioId: string, input: {
+  revision?: string; parameters: Record<string, string>; headed: boolean; allowDestructive: boolean; mode?: Mode;
+}): Promise<Job> {
+  const { item, asset } = store.scenarioFor(scenarioId, actor, 'editor');
+  if (input.allowDestructive) store.access(asset.projectId, actor, 'owner');
+  if (input.headed && config.tokens.size) throw new Problem(422, '画面を表示した検証は、ローカルで起動した環境でだけ実行できます。');
+  const revision = store.scenarioRevisionOf(item.id, input.revision || item.draftId);
+  const infos = store.secretInfos(asset.projectId).map((secret) => secret.name);
+  const secrets = new Set([...infos, ...revision.body.secrets,
+    ...revision.body.parameters.filter((parameter) => parameter.kind === 'sensitive').map((parameter) => parameter.name)]);
+  const names = Object.keys(input.parameters);
+  if (names.some((name) => !new RegExp(paramNamePattern).test(name))) throw new Problem(400, 'パラメータの名前が不正です。');
+  if (names.some((name) => secrets.has(name))) throw new Problem(422, '秘密情報の名前は parameters に指定できません。値は保管庫から読み込まれます。');
+  const redactor = await projectRedactor(vault, asset.projectId, infos);
+  if (redactor.containsValue(input.parameters).length) {
+    throw new Problem(422, 'パラメータに登録済みの秘密情報の値が含まれています。秘密情報は保管庫から読み込まれます。');
+  }
+  if (!store.allowedVerifyOrigins(asset.projectId, revision.body).length) {
+    throw new Problem(422, '検証を許可された接続先がありません。プロジェクトの検証用接続先に、シナリオの接続先を登録してください。');
+  }
+  return store.enqueue(asset.id, input.mode || 'Fast', 'verify', null, {
+    scenarioId: item.id, revisionId: revision.id, parameters: input.parameters,
+    headed: input.headed, allowDestructive: input.allowDestructive,
+  });
 }

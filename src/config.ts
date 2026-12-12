@@ -42,6 +42,13 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
   if (!['127.0.0.1', '::1', 'localhost'].includes(host) && tokens.size === 0) {
     throw new Error('ループバック外での起動には KI_ACCESS_TOKENS が必要です。');
   }
+  const vault = env.KI_VAULT || 'keyring';
+  if (!['keyring', 'file', 'env', 'memory'].includes(vault)) {
+    throw new Error('KI_VAULT には keyring、file、env、memory のいずれかを指定してください。');
+  }
+  if (vault === 'file' && (!env.KI_VAULT_KEY || Buffer.from(env.KI_VAULT_KEY, 'base64').length !== 32)) {
+    throw new Error('KI_VAULT=file には、Base64で32バイトの KI_VAULT_KEY が必要です。');
+  }
   return {
     dataDir, host, port, maxUploadBytes, maxDurationUs, tokens, permitted,
     organizationAdmins: new Set(tokens.size ? (env.KI_ORGANIZATION_ADMINS || '').split(',').map((name) => name.trim()).filter(Boolean) : ['local']),
@@ -67,10 +74,24 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     knowledgeModel: env.KI_KNOWLEDGE_MODEL,
     knowledgeMlx: env.KI_KNOWLEDGE_RUNTIME === 'mlx',
     providerKey: env.KI_PROVIDER_KEY,
+    /** 秘密情報の保管庫。keyring=OSの資格情報ストア、file=暗号化ファイル、env=KI_SECRET_<NAME>のみ、memory=試験用 */
+    vault: vault as 'keyring' | 'file' | 'env' | 'memory',
+    vaultKey: env.KI_VAULT_KEY,
     ffmpeg: env.KI_FFMPEG || 'ffmpeg',
     ffprobe: env.KI_FFPROBE || 'ffprobe',
     chromium: env.KI_CHROMIUM || (process.platform === 'darwin'
       ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined),
+    /** 解説動画の描画に使う chrome-headless-shell。未指定ならPlaywrightの導入済みのものを探す。 */
+    renderBrowser: env.KI_RENDER_BROWSER,
+    /** 解説動画の日本語フォントのファイル（TTF/OTF/TTC/WOFF2）。未指定ならOSの既定を探す。 */
+    renderFont: env.KI_RENDER_FONT,
+    /** 解説動画1本の尺の上限（秒）。 */
+    renderMaxSeconds: Math.min(1800, Math.max(1, Number(env.KI_RENDER_MAX_SECONDS || 1800) || 1800)),
+    /** 合成音声のProvider。openai=OpenAI互換の /audio/speech（KI_TTS_URL）、say=macOSのsay（試験・開発用）、未指定=なし。 */
+    tts: (env.KI_TTS === 'openai' || env.KI_TTS === 'say' ? env.KI_TTS : env.KI_TTS_URL ? 'openai' : null) as 'openai' | 'say' | null,
+    ttsUrl: env.KI_TTS_URL,
+    ttsModel: env.KI_TTS_MODEL,
+    ttsVoice: env.KI_TTS_VOICE,
   };
 }
 

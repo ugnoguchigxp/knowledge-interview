@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>受注管理 ログイン</title><link rel="stylesheet" href="/app.css"></head>
+<body>
+<main class="card login">
+  <h1>受注管理システム</h1>
+  <form id="form" autocomplete="off">
+    <label for="user">ユーザーID</label>
+    <input id="user" name="user" type="text">
+    <label for="password">パスワード</label>
+    <input id="password" name="password" type="password">
+    <p id="error" class="error" role="alert" hidden>ユーザーIDまたはパスワードが違います</p>
+    <button class="primary" type="submit">{{login}}</button>
+  </form>
+</main>
+<script>
+  document.getElementById('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const user = document.getElementById('user').value.trim();
+    const password = document.getElementById('password').value;
+    if (user && password === 'demo-pass-1') {
+      localStorage.setItem('demo.user', user);
+      location.href = '/orders.html';
+    } else {
+      document.getElementById('error').hidden = false;
+    }
+  });
+</script>
+</body>
+</html>

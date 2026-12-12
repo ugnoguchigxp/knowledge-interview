@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { Role } from '../../src/contracts.js';
+import { SecretsSettings } from './secrets-settings.js';
 import { projectUrl, request, send, useRemote, type Capabilities, type Run, type Term } from './client.js';
 
 export function parseTerms(text: string, json: boolean): Term[] {
@@ -103,11 +104,13 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
   </form>;
 }
 
-export function ProjectSettings({ id, capabilities, run }: { id: string; capabilities?: Capabilities; run: Run }) {
+export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
+  id: string; capabilities?: Capabilities; run: Run; role?: Role;
+}) {
   const [version, setVersion] = useState(0);
   const endpoint = projectUrl(id);
   const members = useRemote<{ actor: string; role: Role }[]>(endpoint + '/members', version);
-  const permissions = useRemote<{ origin: string; kind: 'audio' | 'transcript'; allow: boolean }[]>(endpoint + '/provider-permissions', version);
+  const permissions = useRemote<{ origin: string; kind: 'audio' | 'transcript' | 'screen' | 'narration'; allow: boolean }[]>(endpoint + '/provider-permissions', version);
   return <div className="stack">
     <section className="panel">
       <h2>プロジェクトのメンバー</h2>
@@ -131,7 +134,7 @@ export function ProjectSettings({ id, capabilities, run }: { id: string; capabil
     {!!capabilities?.origins?.length && <section className="panel">
       <h2>外部Providerへの送信許可</h2>
       <ul>{permissions?.value?.map((permission) => <li key={permission.origin + permission.kind}>
-        {permission.origin} · {permission.kind === 'audio' ? '音声' : '文字起こし'} · {permission.allow ? '許可' : '拒否'}
+        {permission.origin} · {({ audio: '音声', transcript: '文字起こし', screen: '画面', narration: '語りの文（合成音声）' } as const)[permission.kind]} · {permission.allow ? '許可' : '拒否'}
       </li>)}</ul>
       <form className="search-form" onSubmit={(event) => {
         event.preventDefault();
@@ -144,11 +147,12 @@ export function ProjectSettings({ id, capabilities, run }: { id: string; capabil
         }, '送信許可を保存しました。');
       }}>
         <label>送信先<select name="origin">{capabilities.origins.map((origin) => <option key={origin}>{origin}</option>)}</select></label>
-        <label>データ種別<select name="kind"><option value="audio">音声</option><option value="transcript">文字起こし</option></select></label>
+        <label>データ種別<select name="kind"><option value="audio">音声</option><option value="transcript">文字起こし</option><option value="narration">語りの文（合成音声）</option></select></label>
         <label>判断<select name="allow"><option value="false">拒否する</option><option value="true">許可する</option></select></label>
         <button className="primary">設定を保存</button>
       </form>
     </section>}
+    <SecretsSettings id={id} role={role} run={run} />
     <Audit endpoint={endpoint} version={version} />
     <Retention endpoint={endpoint} run={run} version={version} onSaved={() => setVersion((value) => value + 1)} />
   </div>;

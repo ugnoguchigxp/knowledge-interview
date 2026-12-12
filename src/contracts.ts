@@ -82,13 +82,20 @@ export const editKnowledgeSchema = Type.Object({
 export type KnowledgeInput = Static<typeof editKnowledgeSchema>;
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-export type JobScope = 'all' | 'audio' | 'visual' | 'knowledge' | 'alignment';
+export const jobScopes = ['all', 'audio', 'visual', 'knowledge', 'alignment', 'screen', 'verify'] as const;
+export type JobScope = (typeof jobScopes)[number];
+/** 検証ジョブの対象。parametersにはsecretの値を入れない。 */
+export type VerifyTarget = {
+  scenarioId: string; revisionId: string; parameters: Record<string, string>;
+  headed: boolean; allowDestructive: boolean;
+};
 export type Job = {
   id: string;
   assetId: string;
   mode: Mode;
   scope: JobScope;
   section: { startUs: number; endUs: number } | null;
+  target: VerifyTarget | null;
   state: JobState;
   stage: string;
   progress: number;
@@ -177,3 +184,197 @@ export type KnowledgeRevision = {
 };
 
 export type DocumentLayout = { title: string; introduction: string; order: string[] };
+
+// ---------------------------------------------------------------------------
+// 画面操作の習得（docs/screen-operation-plan.md）
+// ---------------------------------------------------------------------------
+
+export const captureKinds = ['camera', 'screen'] as const;
+export type CaptureKind = (typeof captureKinds)[number];
+
+/** 画面録画の設定。roiは原本の表示座標（回転適用後）での共有範囲。nullなら全体。 */
+export type ScreenSettings = {
+  roi: { x: number; y: number; width: number; height: number } | null;
+};
+export const screenSettingsSchema = Type.Object({
+  roi: Type.Union([Type.Object({
+    x: Type.Integer({ minimum: 0, maximum: 20000 }), y: Type.Integer({ minimum: 0, maximum: 20000 }),
+    width: Type.Integer({ minimum: 16, maximum: 20000 }), height: Type.Integer({ minimum: 16, maximum: 20000 }),
+  }, strict), Type.Null()]),
+}, strict);
+
+export const providerKinds = ['audio', 'transcript', 'screen', 'narration'] as const;
+export type ProviderKind = (typeof providerKinds)[number];
+
+/** 生成コードの識別子と環境変数名に使う名前。 */
+export const paramNamePattern = '^[A-Z][A-Z0-9_]{0,63}$';
+const paramName = Type.String({ pattern: paramNamePattern });
+const unit = Type.Number({ minimum: 0, maximum: 1 });
+/** 接続先（scheme://host[:port]）。https://good.com@evil.com のような紛らわしい表記を避けるため @ を許さない。 */
+const originString = Type.String({ pattern: '^https?://[^/\\s?#@]+$', maxLength: 200 });
+
+export const stepActions = [
+  'navigate', 'click', 'dblclick', 'fill', 'press', 'select', 'check', 'uncheck',
+  'upload', 'hover', 'dialog', 'wait', 'assert', 'human',
+] as const;
+export type StepAction = (typeof stepActions)[number];
+
+const targetCoreProperties = {
+  role: Type.Optional(Type.String({ minLength: 1, maxLength: 40, pattern: '^[a-z]+$' })),
+  name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  exact: Type.Optional(Type.Boolean()),
+  label: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  placeholder: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  text: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  testId: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+};
+export const targetCoreSchema = Type.Object(targetCoreProperties, strict);
+export type TargetCore = Static<typeof targetCoreSchema>;
+export const targetSchema = Type.Object({
+  ...targetCoreProperties,
+  within: Type.Optional(Type.Array(targetCoreSchema, { maxItems: 3 })),
+  frame: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+  /** 共有範囲に対する0〜1の矩形 [x, y, width, height]（録画上の位置。コード生成には使わない） */
+  box: Type.Optional(Type.Tuple([unit, unit, unit, unit])),
+}, strict);
+export type Target = Static<typeof targetSchema>;
+
+const literalValue = Type.Object({ kind: Type.Literal('literal'), text: Type.String({ maxLength: 2000 }) }, strict);
+const paramValue = Type.Object({ kind: Type.Literal('param'), name: paramName }, strict);
+export const stepValueSchema = Type.Union([
+  literalValue,
+  paramValue,
+  Type.Object({ kind: Type.Literal('secret'), name: paramName }, strict),
+  Type.Object({ kind: Type.Literal('human'), message: Type.String({ minLength: 1, maxLength: 500 }) }, strict),
+]);
+export type StepValue = Static<typeof stepValueSchema>;
+export const textValueSchema = Type.Union([literalValue, paramValue]);
+export type TextValue = Static<typeof textValueSchema>;
+
+export const expectationKinds = ['visible', 'hidden', 'url', 'text', 'title'] as const;
+export const expectationSchema = Type.Object({
+  kind: Type.Enum(expectationKinds),
+  target: Type.Optional(targetSchema),
+  /** url/titleは部分一致、textはtarget内（なければページ内）の部分一致。secretは使えない。 */
+  text: Type.Optional(textValueSchema),
+}, strict);
+export type Expectation = Static<typeof expectationSchema>;
+
+export const stepSources = ['映像', '発話', '推定', '未確認'] as const;
+/** ステップID。ファイル名・ZIPの項目名・生成コードの注記に使うため、英数字・_・- に限る。 */
+const stepIdentifier = Type.String({ minLength: 1, maxLength: 100, pattern: '^[A-Za-z0-9_-]+$' });
+export const stepSchema = Type.Object({
+  id: stepIdentifier,
+  action: Type.Enum(stepActions),
+  target: Type.Optional(targetSchema),
+  /** fill/select/uploadの値、humanの依頼文（kind: human） */
+  value: Type.Optional(stepValueSchema),
+  /** pressのキー（Playwrightのキー名。例 Enter, Control+S） */
+  key: Type.Optional(Type.String({ minLength: 1, maxLength: 40, pattern: '^[A-Za-z0-9+_ ]+$' })),
+  /** navigateの遷移先。baseUrlからの相対パスか絶対URL */
+  url: Type.Optional(textValueSchema),
+  expect: Type.Array(expectationSchema, { maxItems: 5 }),
+  intent: Type.String({ maxLength: 500 }),
+  source: Type.Enum(stepSources),
+  span: Type.Union([Type.Object({ startUs: time, endUs: time }, strict), Type.Null()]),
+  segmentIds: Type.Array(identifier, { maxItems: 20, uniqueItems: true }),
+  evidence: Type.Object({ before: Type.Optional(identifier), after: Type.Optional(identifier) }, strict),
+  /** 条件を満たすときだけ実行する */
+  when: Type.Optional(expectationSchema),
+  /** 削除・送信・確定など。検証・実行時に確認を挟む */
+  destructive: Type.Boolean(),
+  knowledgeIds: Type.Array(identifier, { maxItems: 10, uniqueItems: true }),
+  /** 検証で人が採用した解決済みの要素指定。コード生成ではtargetより優先する */
+  resolved: Type.Optional(targetSchema),
+  /** 推定の根拠や注意（レビュー表示用） */
+  note: Type.Optional(Type.String({ maxLength: 1000 })),
+}, strict);
+export type Step = Static<typeof stepSchema>;
+
+export const scenarioParameterSchema = Type.Object({
+  name: paramName,
+  kind: Type.Union([Type.Literal('param'), Type.Literal('sensitive')]),
+  description: Type.String({ maxLength: 300 }),
+  /** paramのみ。sensitiveには保存しない（ストアが拒否する） */
+  example: Type.Optional(Type.String({ maxLength: 200 })),
+}, strict);
+export type ScenarioParameter = Static<typeof scenarioParameterSchema>;
+
+export const scenarioSchema = Type.Object({
+  title: Type.String({ minLength: 1, maxLength: 160 }),
+  description: Type.String({ maxLength: 3000 }),
+  baseUrl: textValueSchema,
+  /** 操作を許す接続先。下書きでは空でもよく、承認には1件以上が必要 */
+  origins: Type.Array(originString, { maxItems: 10, uniqueItems: true }),
+  parameters: Type.Array(scenarioParameterSchema, { maxItems: 50 }),
+  secrets: Type.Array(paramName, { maxItems: 20, uniqueItems: true }),
+  steps: Type.Array(stepSchema, { minItems: 1, maxItems: 300 }),
+  questions: Type.Array(Type.String({ minLength: 1, maxLength: 500 }), { maxItems: 25 }),
+}, strict);
+export type ScenarioBody = Static<typeof scenarioSchema>;
+
+export const editScenarioSchema = Type.Object({
+  base: Type.Union([identifier, Type.Null()]),
+  transcriptId: Type.Union([identifier, Type.Null()]),
+  body: scenarioSchema,
+}, strict);
+export type ScenarioInput = Static<typeof editScenarioSchema>;
+
+export type ScenarioRevision = {
+  id: string;
+  scenarioId: string;
+  transcriptId: string | null;
+  createdAt: string;
+  actor: string;
+  body: ScenarioBody;
+};
+export type ScenarioItem = {
+  id: string;
+  assetId: string;
+  draftId: string;
+  publishedId: string | null;
+  status: 'draft' | 'approved' | 'needs_review';
+  origin: 'generated' | 'human';
+  createdAt: string;
+  draft: ScenarioRevision;
+};
+
+/** 秘密情報の情報（値は持たない）。 */
+export const secretKinds = ['secret', 'sensitive'] as const;
+export const secretInfoInput = Type.Object({
+  kind: Type.Enum(secretKinds),
+  description: Type.String({ maxLength: 300 }),
+  origins: Type.Array(originString, { maxItems: 10, uniqueItems: true }),
+  passwordOnly: Type.Boolean(),
+}, strict);
+export type SecretInfoInput = Static<typeof secretInfoInput>;
+export type SecretInfo = SecretInfoInput & { name: string; setAt: string | null; setBy: string | null };
+/** 値の登録。APIは書き込みのみで、値を返さない。 */
+export const secretValueInput = Type.Object({ value: Type.String({ minLength: 4, maxLength: 4096 }) }, strict);
+
+export const stepRunStates = ['passed', 'failed', 'skipped', 'human', 'repair'] as const;
+export type StepRunResult = {
+  stepId: string;
+  state: (typeof stepRunStates)[number];
+  /** 録画の前後画像とのOCR語の重なり（0〜1）。照合できない場合はnull */
+  beforeMatch: number | null;
+  afterMatch: number | null;
+  /** 解決に使った指定と、修正候補（採用は人が行う） */
+  used: Target | null;
+  repair: { target: Target; reason: string } | null;
+  /** 伏字処理済みのメッセージ */
+  message: string | null;
+  /** 塗りつぶし済みのスクリーンショット（証拠ID） */
+  evidenceId: string | null;
+  elapsedMs: number;
+};
+export type ScenarioRun = {
+  id: string;
+  jobId: string;
+  scenarioId: string;
+  revisionId: string;
+  createdAt: string;
+  results: StepRunResult[];
+  /** 未知の状態などから生じた追加質問の候補 */
+  questions: string[];
+};

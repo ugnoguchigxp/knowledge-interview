@@ -12,6 +12,8 @@
 | WaveSurfer、Tiptap、docx、Archiver | MIT。TiptapはオープンソースのEditorのみを使用します。[WaveSurfer](https://github.com/katspaugh/wavesurfer.js) [Tiptap](https://github.com/ueberdosis/tiptap) [docx](https://github.com/dolanmiu/docx) [Archiver](https://github.com/archiverjs/node-archiver) |
 | FFmpeg、FFprobe | OSに導入した実行ファイルを利用します。検証したHomebrewビルドはlibx264を有効にしていました。別途配布する場合は各ビルドでLGPL/GPLの構成、外部ライブラリとコーデックを確認します。[FFmpegのライセンス情報](https://ffmpeg.org/legal.html) |
 | Playwright、Chrome / Chromium、フォント | PlaywrightはApache-2.0。ブラウザは利用者の環境にあるものを起動します。ソースにフォントは同梱せず、OSの日本語フォントで表示します。生成PDFの配布時は、使用したフォントの埋め込み条件を確認します。[Playwright](https://github.com/microsoft/playwright/blob/main/LICENSE) [Chromium](https://chromium.googlesource.com/chromium/src/+/main/LICENSE) |
+| HyperFrames（`@hyperframes/producer` ほか） | v0.10.36。Apache-2.0（配布物の `LICENSE`）。解説動画の描画に使います。CLI・Studio・クラウド描画は使いません。依存の puppeteer 25 は Apache-2.0、hono・linkedom・postcss は MIT。ブラウザは Playwright の chrome-headless-shell を使い、puppeteer によるブラウザの自動取得は行いません。GSAP は使いません。[HyperFrames](https://github.com/heygen-com/hyperframes) [検証記録](research/hyperframes.md) |
+| 解説動画の音声・フォント | 合成音声は、Providerごとに生成した音声の配布条件を確認してから公開用に使います。macOSの `say` は試験・開発用です。日本語フォントはOSのもの（または `KI_RENDER_FONT`）を描画時に使い、動画には画像として焼き込みます。フォントファイルを配布物に同梱しません。 |
 | whisper.cpp | v1.9.6。MIT。セットアップで公開ソースからCPU用をビルドします。[whisper.cpp](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/LICENSE) |
 | PyTorch、Transformers、MLX-VLM | PyTorchはBSD-3-Clause系、TransformersはApache-2.0。MLX-VLMは配布元のライセンスに従います。任意のモデル実行環境として別に導入します。[PyTorch](https://github.com/pytorch/pytorch/blob/main/LICENSE) [Transformers](https://github.com/huggingface/transformers/blob/main/LICENSE) [MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm) |
 

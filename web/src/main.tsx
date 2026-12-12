@@ -2,9 +2,11 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Workspace } from './workspace.js';
 import { Dictionary, ProjectSettings } from './project-settings.js';
+import { Participants, PersonPage } from './people.js';
+import { PresentationsPanel } from './presentation-review.js';
 import {
-  bytesLabel, canEdit, clock, dateLabel, errorText, modeOptions, projectUrl, RequestError, request, send,
-  upload, useRemote, type Asset, type Capabilities, type Hit, type Project, type Run,
+  bytesLabel, canEdit, captureLabel, clock, dateLabel, errorText, modeOptions, projectUrl, RequestError, request, send,
+  upload, useRemote, type Asset, type Capabilities, type CaptureKind, type Hit, type Project, type Run,
 } from './client.js';
 import type { Mode } from '../../src/contracts.js';
 import './style.css';
@@ -58,7 +60,8 @@ function App() {
     const selected = projects?.value?.find((project) => project.id === route.id);
     page = selected ? <ProjectPage key={selected.id} project={selected} run={run} refresh={bump} capabilities={capabilities} />
       : <p role="status">{projects?.value ? 'プロジェクトが見つかりません。' : 'プロジェクトを読み込んでいます…'}</p>;
-  } else if (route.screen === 'search') page = <Search projects={projects?.value || []} capabilities={capabilities} run={run} />;
+  } else if (route.screen === 'person' && route.id) page = <PersonPage key={route.id} id={route.id} projects={projects?.value || []} run={run} />;
+  else if (route.screen === 'search') page = <Search projects={projects?.value || []} capabilities={capabilities} run={run} />;
   else page = <Projects projects={projects?.value} error={projects?.error} run={run} refresh={bump} />;
 
   return <>
@@ -171,7 +174,7 @@ function Projects({ projects, error, run, refresh }: { projects?: Project[]; err
 function ProjectPage({ project, capabilities, run, refresh }: {
   project: Project; capabilities?: Capabilities; run: Run; refresh: () => void;
 }) {
-  const [tab, setTab] = useState<'assets' | 'terms' | 'settings'>('assets');
+  const [tab, setTab] = useState<'assets' | 'presentations' | 'people' | 'terms' | 'settings'>('assets');
   const [assetsVersion, setAssetsVersion] = useState(0);
   const assets = useRemote<Asset[]>(projectUrl(project.id) + '/assets', assetsVersion);
   return <>
@@ -180,11 +183,15 @@ function ProjectPage({ project, capabilities, run, refresh }: {
       <p>{[project.site, project.equipment, project.process].filter(Boolean).join(' / ')}</p></div></div>
     <div className="tabs" aria-label="プロジェクトの操作">
       <button aria-pressed={tab === 'assets'} onClick={() => setTab('assets')}>素材</button>
+      <button aria-pressed={tab === 'presentations'} onClick={() => setTab('presentations')}>解説動画</button>
+      {canEdit(project.role) && <button aria-pressed={tab === 'people'} onClick={() => setTab('people')}>参加者</button>}
       {canEdit(project.role) && <button aria-pressed={tab === 'terms'} onClick={() => setTab('terms')}>用語辞書</button>}
       {project.role === 'owner' && <button aria-pressed={tab === 'settings'} onClick={() => setTab('settings')}>権限と設定</button>}
     </div>
-    {tab === 'terms' ? <Dictionary id={project.id} run={run} organization={project.role === 'owner' && !!capabilities?.organization} />
-      : tab === 'settings' ? <ProjectSettings id={project.id} run={run} capabilities={capabilities} />
+    {tab === 'presentations' ? <PresentationsPanel projectId={project.id} role={project.role} run={run} />
+      : tab === 'people' ? <Participants project={project} run={run} />
+      : tab === 'terms' ? <Dictionary id={project.id} run={run} organization={project.role === 'owner' && !!capabilities?.organization} />
+      : tab === 'settings' ? <ProjectSettings id={project.id} run={run} capabilities={capabilities} role={project.role} />
       : <div className="project-columns">
         <section className="panel">
           <h2>素材一覧</h2>
@@ -193,9 +200,10 @@ function ProjectPage({ project, capabilities, run, refresh }: {
           {assets?.value?.length === 0 && <p className="muted">素材が登録されていません。</p>}
           <div className="asset-list">
             {assets?.value?.map((asset) => <a className="asset-row" href={'#a/' + asset.id} key={asset.id}>
-              <span className="asset-symbol" aria-hidden="true">{asset.info.video ? '▷' : '♪'}</span>
+              <span className="asset-symbol" aria-hidden="true">{asset.info.video ? '▷' : asset.info.audio ? '♪' : '≡'}</span>
               <span><strong>{asset.name}</strong><small>{clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</small></span>
-              <span className={'badge ' + (asset.playbackReady ? 'good' : '')}>{asset.playbackReady ? '確認可能' : '準備中'}</span>
+              {isTranscriptOnly(asset) ? <span className="badge good">文字起こし</span>
+                : <span className={'badge ' + (asset.playbackReady ? 'good' : '')}>{asset.playbackReady ? '確認可能' : '準備中'}</span>}
             </a>)}
           </div>
         </section>
@@ -212,11 +220,13 @@ function Intake({ project, capabilities, run, onCreated }: {
   const [file, setFile] = useState<File>();
   const [preview, setPreview] = useState<string>();
   const [mode, setMode] = useState<Mode>('Fast');
+  const [capture, setCapture] = useState<CaptureKind>('camera');
   const [consent, setConsent] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [drag, setDrag] = useState(false);
   const [previewError, setPreviewError] = useState(false);
   const tooLarge = file && capabilities && file.size > capabilities.maxBytes;
+  const textFile = !!file && /\.(vtt|srt|txt|docx)$/iu.test(file.name);
   useEffect(() => {
     setPreviewError(false);
     if (!file || !/^(video|audio)\//.test(file.type)) { setPreview(undefined); return; }
@@ -232,9 +242,16 @@ function Intake({ project, capabilities, run, onCreated }: {
       if (!file || !consent || tooLarge || progress !== null) return;
       setProgress(0);
       void run(async () => {
-        const result = await upload(project.id, mode, file, setProgress);
+        if (textFile) {
+          const body = new FormData();
+          body.append('file', file);
+          const result = await request<{ asset: Asset }>(projectUrl(project.id) + '/transcripts?consent=yes', { method: 'POST', body });
+          onCreated(result.asset.id);
+          return;
+        }
+        const result = await upload(project.id, mode, file, setProgress, capture);
         onCreated(result.asset.id);
-      }, '取り込みが完了しました。解析ジョブを登録しました。').finally(() => setProgress(null));
+      }, textFile ? '文字起こしを取り込みました。話者を確認してください。' : '取り込みが完了しました。解析ジョブを登録しました。').finally(() => setProgress(null));
     }}>
       <label className={'dropzone ' + (drag ? 'drag' : '')} onDragOver={(event) => {
         event.preventDefault(); setDrag(true);
@@ -243,8 +260,8 @@ function Intake({ project, capabilities, run, onCreated }: {
         if (progress === null) setFile(event.dataTransfer.files[0]);
       }}>
         <span>動画・音声ファイル</span>
-        <small>ここにドロップ、または端末から選択</small>
-        <input type="file" accept="video/*,audio/*,.mkv,.mov,.mp4,.webm,.wav,.mp3,.m4a,.flac,.ogg,.opus"
+        <small>ここにドロップ、または端末から選択（会議の文字起こし VTT・DOCX・SRT・テキストも可）</small>
+        <input type="file" accept="video/*,audio/*,.mkv,.mov,.mp4,.webm,.wav,.mp3,.m4a,.flac,.ogg,.opus,.vtt,.srt,.txt,.docx"
           onChange={(event) => setFile(event.target.files?.[0])} disabled={progress !== null} />
       </label>
       {file && <p className="file-label">{file.name} · {bytesLabel(file.size)}</p>}
@@ -254,7 +271,12 @@ function Intake({ project, capabilities, run, onCreated }: {
       {preview && file?.type.startsWith('audio') && !previewError
         && <audio aria-label="取り込み前の音声" src={preview} preload="metadata" controls onError={() => setPreviewError(true)} />}
       {previewError && <p className="muted">この形式は取り込み後に閲覧用メディアで確認できます。</p>}
-      <label>処理モード<select value={mode} onChange={(event) => setMode(event.target.value as Mode)} disabled={progress !== null}>
+      {textFile && <p className="muted">Teams の VTT・DOCX などの文字起こしを、録画なしの会議として取り込みます。
+        録画もある場合は、録画を取り込んだ後に素材の「話者」タブから文字起こしを追加すると、時刻と話者が録画に対応します。</p>}
+      <label hidden={textFile}>録画の種類<select value={capture} onChange={(event) => setCapture(event.target.value as CaptureKind)} disabled={progress !== null}>
+        {(['camera', 'screen'] as const).map((kind) => <option key={kind} value={kind}>{captureLabel[kind]}</option>)}
+      </select><small>{capture === 'screen' ? '画面共有の録画から、操作手順を読み取ります。' : '現場のカメラ映像から、根拠の画像候補を抽出します。'}</small></label>
+      <label hidden={textFile}>処理モード<select value={mode} onChange={(event) => setMode(event.target.value as Mode)} disabled={progress !== null}>
         {modeOptions.map((name) => <option key={name}>{name}</option>)}
       </select></label>
       <p className="muted">{mode === 'Fast' ? '文字起こしと映像の変化から、原本の画像候補を抽出します。'
@@ -265,7 +287,7 @@ function Intake({ project, capabilities, run, onCreated }: {
         onChange={(event) => setConsent(event.target.checked)} required />撮影・録音した内容をこのプロジェクトで使う同意を得ています。</label>
       {progress !== null && <label>{progress === 1 ? 'ファイルを検証中' : '送信中 ' + Math.round(progress * 100) + '%'}
         <progress max={1} value={progress} /></label>}
-      <button className="primary" disabled={!file || !consent || progress !== null || !!tooLarge}>取り込んで解析</button>
+      <button className="primary" disabled={!file || !consent || progress !== null || !!tooLarge}>{textFile ? '文字起こしを取り込む' : '取り込んで解析'}</button>
     </form>
   </section>;
 }
@@ -309,6 +331,10 @@ function Search({ projects, capabilities, run }: { projects: Project[]; capabili
       })}
     </section>}
   </>;
+}
+
+function isTranscriptOnly(asset: Asset) {
+  return asset.info.format === 'transcript';
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

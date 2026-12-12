@@ -1,0 +1,74 @@
+/* 解説動画のレビュー画面と配布同意。style.css の変数と既存のクラス（panel, tools, fields, stack, badge など）を前提にする。 */
+.pv { min-width: 0; }
+.pv-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .pv-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.pv-list { list-style: none; padding: 0; margin: 9px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px; }
+.pv-list li { margin: 0; }
+.pv-list button { width: 100%; display: grid; gap: 4px; justify-items: start; text-align: left; padding: 11px 13px; }
+.pv-list button:hover { border-color: #8bb8ae; }
+
+.pv-fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; min-width: 0; display: grid; gap: 8px; }
+.pv-fieldset legend { padding: 0 6px; font-weight: 650; color: #344f53; }
+.pv-pick-group { display: grid; gap: 6px; }
+.pv-pick-group h3 { font-size: .92rem; color: var(--muted); }
+.pv-order { padding-left: 22px; }
+.pv-order li { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.pv-chapter { border-top: 1px solid var(--line); padding: 10px 0; }
+.pv-chapter:first-of-type { border-top: 0; }
+.pv-chapter-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.pv-chapter-head input { flex: 1 1 220px; font-weight: 650; }
+.pv-scenes { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.pv-scenes > li { margin: 0; display: flex; gap: 6px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+.pv-scenes > li.chosen { background: #e6f3ed; border-color: #87bbad; }
+.pv-scene-button { flex: 1 1 220px; justify-content: space-between; text-align: left; border-color: transparent; background: transparent; }
+.pv-scene-button > span:first-child { display: grid; gap: 1px; justify-items: start; }
+.pv-add { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; margin-top: 6px; }
+.pv-add label { min-width: 150px; }
+
+.pv-still { position: relative; width: 100%; background: #0f1f23; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.pv-still > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.pv-still-note { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 5px; background: #112b31cc; color: #f7faf9; font-size: .82rem; }
+.pv-still-note.error { background: #842b23e6; }
+.pv-draw { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.pv-box { position: absolute; display: block; border: 2px solid #ffd54a; box-shadow: 0 0 0 1px #00000066; pointer-events: none; }
+.pv-box.other { border-style: dashed; border-color: #8cddbc; }
+.pv-box.current { border-color: #ffd54a; background: #ffd54a22; }
+.pv-box.drafting { border-color: #ff7a59; background: #ff7a5922; }
+.pv-time { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 8px; align-items: center; }
+.pv-time input[type=range] { width: 100%; }
+
+.pv-section { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.pv-scene-editor > h2:focus { outline: none; }
+.pv-gloss { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; align-items: end; }
+.pv-caption { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.pv-evidence { max-width: 360px; }
+.pv-evidence img, .pv-evidence video { width: 100%; border-radius: 6px; }
+.pv-overlays { list-style: none; padding: 0; margin: 4px 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.pv-overlays li { margin: 0; }
+.pv-overlays .chosen { background: #e6f3ed; border-color: #87bbad; }
+.pv-keyframes { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
+.pv-keyframes li { margin: 0; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 4px 0; }
+.pv-rect-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr)); }
+.pv-issues { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.pv-issues li { margin: 0; }
+
+.pv-video { width: 100%; border-radius: 8px; background: #000; }
+.pv-renders { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.pv-renders li { margin: 0; border-top: 1px solid var(--line); padding-top: 8px; }
+
+.pv-check { border-top: 1px solid var(--line); padding: 8px 0; display: grid; gap: 6px; }
+.pv-check-row { display: grid; gap: 6px; }
+.pv-frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 6px; }
+.pv-frame { position: relative; background: #0f1f23; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.pv-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pv-frames figcaption { font-size: .82rem; color: var(--muted); }
+
+.pv-revisions { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.pv-revisions li { margin: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+
+/* 配布同意 */
+.pc-warning { padding: 8px 11px; border: 1px solid #edcfa3; background: #fff4e3; color: #6d4015; border-radius: 8px; margin: 0; }
+.pc-message { min-height: 1.4em; margin: 6px 0 0; color: #155d48; }

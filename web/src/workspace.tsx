@@ -9,9 +9,13 @@ import { EvidenceReview } from './evidence-review.js';
 import { KnowledgeReview } from './knowledge-review.js';
 import { TranscriptReview } from './transcript-review.js';
 import { Documents } from './documents.js';
+import { SpeakerMap } from './people.js';
+import { ScenarioReview } from './scenario-review.js';
 
-type Tab = 'transcript' | 'evidence' | 'knowledge' | 'documents';
-const tabLabels: Record<Tab, string> = { transcript: '文字起こし', evidence: '根拠候補', knowledge: '知識レビュー', documents: '資料出力' };
+type Tab = 'transcript' | 'speakers' | 'evidence' | 'scenarios' | 'knowledge' | 'documents';
+const tabLabels: Record<Tab, string> = {
+  transcript: '文字起こし', speakers: '話者', evidence: '根拠候補', scenarios: '操作手順', knowledge: '知識レビュー', documents: '資料出力',
+};
 
 export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
   id: string; seekAt: string | null; itemId: string | null; projects: Project[]; capabilities?: Capabilities; run: Run;
@@ -76,18 +80,22 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
     setCandidateGroup(group ? groupKey(group) : undefined);
     setTab('evidence');
   }
-  const selectedTab = !editable && (tab === 'transcript' || tab === 'evidence') ? 'knowledge' : tab;
+  const textOnly = asset.info.format === 'transcript';
+  const selectedTab = !editable && (tab === 'transcript' || tab === 'speakers' || tab === 'evidence' || tab === 'scenarios') ? 'knowledge'
+    : textOnly && tab === 'evidence' ? 'transcript' : textOnly && tab === 'scenarios' ? 'transcript' : tab;
   return <>
     <div className="breadcrumb"><a href="#">プロジェクト</a><span aria-hidden="true">/</span>
       <a href={'#p/' + asset.projectId}>{project?.name || '素材一覧'}</a></div>
     <div className="workspace-heading">
-      <div><h1>{asset.name}</h1><p>{asset.info.video ? '動画' : '音声'} · {clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</p></div>
+      <div><h1>{asset.name}</h1><p>{asset.info.video ? '動画' : asset.info.audio ? '音声' : '会議の文字起こし'} · {clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</p></div>
       {!!detail.jobs.length && <span className={'badge ' + (detail.jobs[0].state === 'succeeded' ? 'good' : '')}>{stageLabel[detail.jobs[0].state]}</span>}
     </div>
     <div className="work-grid">
       <aside className="media-column" aria-label="再生と処理">
-        <Player ref={player} asset={asset} markers={markers} onTime={setTime} viewer={!editable} run={run} />
-        {editable && <Capture detail={detail} time={time} run={run} refreshed={(evidence) => {
+        {textOnly ? <section className="panel"><h2>録画なしの会議</h2>
+          <p className="muted">文字起こしファイルから取り込んだ素材です。時刻リンクは文字起こし上の位置を示します。話者の対応は「話者」タブで確認できます。</p></section>
+          : <Player ref={player} asset={asset} markers={markers} onTime={setTime} viewer={!editable} run={run} />}
+        {editable && !textOnly && <Capture detail={detail} time={time} run={run} refreshed={(evidence) => {
           refresh();
           setTab('evidence');
           if (evidence) setCandidateGroup('manual');
@@ -102,16 +110,21 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
       </aside>
       <section className="review-column" aria-label="レビュー作業">
         <nav className="tabs" aria-label="素材の確認">
-          {(Object.keys(tabLabels) as Tab[]).filter((name) => editable || name === 'knowledge' || name === 'documents')
+          {(Object.keys(tabLabels) as Tab[]).filter((name) => (editable || name === 'knowledge' || name === 'documents')
+            && !(textOnly && (name === 'evidence' || name === 'scenarios')))
             .map((name) => <button key={name} aria-pressed={selectedTab === name} onClick={() => setTab(name)}>
               {tabLabels[name]}{name === 'knowledge' && <span>{detail.items.length}</span>}</button>)}
         </nav>
         <div hidden={selectedTab !== 'transcript'}>{editable && <TranscriptReview detail={detail} active={active} time={time}
           run={run} refresh={refresh} seek={navigate} loop={(s) => player.current?.loop(s.startUs, s.endUs)}
           onKnowledge={(segment) => openKnowledge(undefined, segment)} onEvidence={showGuesses} />}</div>
+        <div hidden={selectedTab !== 'speakers'}>{editable && selectedTab === 'speakers' && <SpeakerMap assetId={asset.id}
+          transcriptId={asset.transcriptId} run={run} seek={navigate} editable={editable} media={!textOnly} onChanged={refresh} />}</div>
         <div hidden={selectedTab !== 'evidence'}>{editable && <EvidenceReview detail={detail} selected={candidateGroup}
           onSelected={setCandidateGroup} seek={navigate} run={run} refresh={refresh} onKnowledge={(entry, segmentId) =>
             openKnowledge(entry, active?.segments.find((segment) => segment.id === segmentId))} />}</div>
+        <div hidden={selectedTab !== 'scenarios'}>{editable && !textOnly && <ScenarioReview detail={detail} time={time}
+          run={run} refresh={refresh} seek={navigate} capabilities={capabilities} />}</div>
         <div hidden={selectedTab !== 'knowledge'}><KnowledgeReview detail={detail} run={run} refresh={refresh} seek={navigate}
           openId={itemId} draft={draft} /></div>
         <div hidden={selectedTab !== 'documents'}><Documents detail={detail} run={run} refresh={refresh} /></div>
@@ -207,7 +220,8 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
             {modeOptions.map((name) => <option key={name}>{name}</option>)}</select></label>
           <label>実行する工程<select value={scope} onChange={(event) => setScope(event.target.value as JobScope)}>
             <option value="all">すべて</option><option value="audio">文字起こし</option><option value="visual">根拠候補</option>
-            <option value="knowledge">知識候補</option><option value="alignment" disabled={!capabilities?.aligner}>語句時刻照合</option>
+            <option value="knowledge">知識候補</option>
+            {detail.asset.capture === 'screen' && <option value="screen">画面操作</option>}<option value="alignment" disabled={!capabilities?.aligner}>語句時刻照合</option>
           </select></label>
         </div>
         <label className="check"><input type="checkbox" checked={section} onChange={(event) => setSection(event.target.checked)} />対象区間を指定</label>
@@ -223,7 +237,7 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
     </details>}
     {!!(job && detail.stages?.some((stage) => stage.jobId === job.id)) && <details><summary>工程の処理時間とモデル設定</summary>
       {detail.stages?.filter((stage) => stage.jobId === job?.id).map((stage) => <p className="muted" key={stage.stage}>
-        {({ media: 'メディア準備', speech: '文字起こし', align: '語句時刻の照合', visual: '根拠候補', knowledge: '知識候補' } as Record<string, string>)[stage.stage]}
+        {({ media: 'メディア準備', speech: '文字起こし', align: '語句時刻の照合', visual: '根拠候補', screen: '画面解析', knowledge: '知識候補' } as Record<string, string>)[stage.stage]}
         {' · '}{(stage.elapsedMs / 1000).toFixed(2)} 秒{stage.providers.length ? ' · ' + stage.providers.join(' / ') : ''}</p>)}
     </details>}
   </section>;
