@@ -299,6 +299,7 @@ function glyphError(frame: Uint8Array, width: number, glyph: Glyph, x: number, y
 }
 
 const GLYPH_LIMIT = 40;
+const TRACK_LIMIT = 33;
 
 /** 指定した範囲（周囲12pxを含む）から、絵柄に最も近い位置を探す。 */
 function findGlyph(frame: Uint8Array, width: number, height: number, glyph: Glyph, areas: Box[], limit = GLYPH_LIMIT): Box | null {
@@ -373,7 +374,11 @@ function compare(
   const small = found.filter(cursorSized);
   const at = tracked.value;
   if (at) {
-    const now = findGlyph(current, width, height, at.glyph, small.length ? small.map((c) => c.box) : []);
+    // 似方が弱い一致（実サイトでは点滅する丸い印や文字の一部が 37〜40 で一致した）は、直前の位置に跡（矢印が消えた変化）があるときだけ採る。
+    // 止まったままのカーソルの外で起きた変化をカーソルと取り違えないため。
+    const areas = small.length ? small.map((c) => c.box) : [];
+    const now = findGlyph(current, width, height, at.glyph, areas, TRACK_LIMIT)
+      ?? (found.some((c) => touches(c.box, at.box, 4)) ? findGlyph(current, width, height, at.glyph, areas) : null);
     if (now && (Math.abs(now.x - at.box.x) > 2 || Math.abs(now.y - at.box.y) > 2)) {
       cursor = now;
       cursorFrom = at.box;
@@ -544,23 +549,142 @@ const distance = (a: number[], b: number[]) => a.reduce((sum, v, i) => sum + Mat
  * 同じ小さな位置で繰り返し起きる変化（読み込み表示、キャレットの点滅、時計）を、状態の境界から除く。
  * 同じ見た目に戻る（署名が繰り返す）ものだけを対象にし、文字が増えていく入力は除かない。
  */
-function periodic(frames: ScreenFrame[]): Set<string> {
+function periodic(frames: ScreenFrame[]): { ignored: Set<string>; spots: { box: Box; startUs: number; endUs: number }[] } {
   type Cluster = { x: number; y: number; lastUs: number; members: { frame: number; box: number; signature?: number[] }[] };
   const clusters: Cluster[] = [];
   frames.forEach((frame, f) => frame.changed.forEach((box, b) => {
     if (box.width > 64 || box.height > 64) return;
     const at = centre(box);
-    const found = clusters.find((c) => Math.abs(c.x - at.x) <= 10 && Math.abs(c.y - at.y) <= 10 && frame.timeUs - c.lastUs <= 1_200_000);
+    // 点滅・脈打つ印は間隔が不規則なことがある（数秒おき）。見た目が繰り返すかどうかで入力と区別する
+    const found = clusters.find((c) => Math.abs(c.x - at.x) <= 10 && Math.abs(c.y - at.y) <= 10 && frame.timeUs - c.lastUs <= 3_000_000);
     const member = { frame: f, box: b, signature: frame.signatures?.[b] };
     if (found) { found.members.push(member); found.lastUs = frame.timeUs; }
     else clusters.push({ x: at.x, y: at.y, lastUs: frame.timeUs, members: [member] });
   }));
   const ignored = new Set<string>();
+  const spots: { box: Box; startUs: number; endUs: number }[] = [];
   for (const { members } of clusters) {
     if (members.length < 4 || frames[members.at(-1)!.frame].timeUs - frames[members[0].frame].timeUs < 1_000_000) continue;
     const repeats = members.filter((m, i) => !m.signature || members.slice(0, i).some((o) => o.signature && distance(m.signature!, o.signature) < 10)).length;
-    if (repeats >= members.length / 2) for (const m of members) ignored.add(m.frame + ':' + m.box);
+    // 同じトグルを何度か押す操作は点滅ではない: 繰り返しが始まる前（1.5秒以内）に、カーソルが近くから動いてきてそこに止まったなら除かない
+    // （近くからの移動の跡がない検出は、印をカーソルと取り違えたもの）
+    const box = unionBox(members.map((m) => frames[m.frame].changed[m.box]));
+    const startUs = frames[members[0].frame].timeUs;
+    const pressed = frames.some((frame, i) => frame.cursor && frame.timeUs <= startUs && startUs - frame.timeUs <= 1_500_000
+      && touches(frame.cursor, box, 8) && frames.slice(0, i).some((other) => other.cursor && frame.timeUs - other.timeUs <= 1_000_000
+        && !touches(other.cursor, frame.cursor!, 4) && Math.hypot(other.cursor.x - frame.cursor!.x, other.cursor.y - frame.cursor!.y) <= 200));
+    if (repeats >= members.length / 2 && !pressed) {
+      for (const m of members) ignored.add(m.frame + ':' + m.box);
+      spots.push({ box: unionBox(members.map((m) => frames[m.frame].changed[m.box])), startUs: frames[members[0].frame].timeUs, endUs: frames[members.at(-1)!.frame].timeUs });
+    }
   }
+  // 画面が変わって位置がずれた同じ印（回数が足りない短い区間）も、見た目と大きさが既知の印と同じなら除く
+  const known = clusters.filter(({ members }) => members.some((m) => ignored.has(m.frame + ':' + m.box)))
+    .flatMap(({ members }) => members.map((m) => ({ signature: m.signature, box: frames[m.frame].changed[m.box] })))
+    .filter((k): k is { signature: number[]; box: Box } => !!k.signature);
+  if (known.length) {
+    for (const { members } of clusters) {
+      if (members.length < 2 || members.some((m) => ignored.has(m.frame + ':' + m.box))) continue;
+      const same = members.filter((m) => {
+        const box = frames[m.frame].changed[m.box];
+        // 位置がずれるとブロックの区切りに対する位置も変わるので、同じ場所での繰り返し（<10）より緩くする（実測 12〜23）
+        return m.signature && known.some((k) => distance(m.signature!, k.signature) < 24
+          && Math.abs(k.box.width - box.width) <= 16 && Math.abs(k.box.height - box.height) <= 16);
+      }).length;
+      if (same >= members.length / 2) {
+        for (const m of members) ignored.add(m.frame + ':' + m.box);
+        spots.push({ box: unionBox(members.map((m) => frames[m.frame].changed[m.box])), startUs: frames[members[0].frame].timeUs, endUs: frames[members.at(-1)!.frame].timeUs });
+      }
+    }
+  }
+  return { ignored, spots };
+}
+
+/**
+ * 動き続ける領域（再生中の動画・広告・アニメーション）の変化を、状態の境界から除く。
+ * 32px のマスごとに変化が続く区間を求め、2秒以上続く区間にあるマスを「動いている」とみなす。
+ * 変化矩形の8割以上がその時点で動いているマスなら除く。画面の切り替えのように動画の外まで及ぶ変化は残る。
+ * スクロール中のフレームは数えない（スクロールは操作として残す）。
+ */
+function animated(frames: ScreenFrame[]): Set<string> {
+  const cell = 32;
+  const minUs = 2_000_000;
+  const cellsOf = (box: Box) => {
+    const keys: string[] = [];
+    for (let y = Math.floor(box.y / cell); y < Math.ceil((box.y + box.height) / cell); y++) {
+      for (let x = Math.floor(box.x / cell); x < Math.ceil((box.x + box.width) / cell); x++) keys.push(x + ',' + y);
+    }
+    return keys;
+  };
+  // マスごとに、変化したフレームの番号を並べる
+  const hits = new Map<string, number[]>();
+  frames.forEach((frame, f) => {
+    if (frame.scroll !== null) return;
+    const seen = new Set(frame.changed.flatMap(cellsOf));
+    for (const key of seen) {
+      const list = hits.get(key);
+      if (list) list.push(f); else hits.set(key, [f]);
+    }
+  });
+  // 1秒までの途切れ（動画の静かな場面）は許して区間にまとめ、長い区間に入るフレームでそのマスを「動いている」とする
+  const moving: Set<string>[] = frames.map(() => new Set());
+  // 動き始めから1秒たったマス
+  const settled: Set<string>[] = frames.map(() => new Set());
+  for (const [key, list] of hits) {
+    for (let start = 0; start < list.length;) {
+      let end = start;
+      while (end + 1 < list.length && frames[list[end + 1]!]!.timeUs - frames[list[end]!]!.timeUs <= 1_000_000) end++;
+      const begin = frames[list[start]!]!.timeUs;
+      if (frames[list[end]!]!.timeUs - begin >= minUs) {
+        for (let f = list[start]!; f <= list[end]!; f++) {
+          moving[f]!.add(key);
+          if (frames[f]!.timeUs - begin >= 1_000_000) settled[f]!.add(key);
+        }
+      }
+      start = end + 1;
+    }
+  }
+  const ignored = new Set<string>();
+  frames.forEach((frame, f) => {
+    const cells = moving[f]!;
+    if (frame.scroll !== null || !cells.size) return;
+    // 動いているマスのつながりごとの外接矩形（動画の枠）。枠の中で一部だけ変わったフレームもまとめて除く
+    const areas: Box[] = [];
+    const left = new Set(cells);
+    for (const seed of cells) {
+      if (!left.delete(seed)) continue;
+      const queue = [seed];
+      let established = false;
+      let [x0, y0] = seed.split(',').map(Number) as [number, number];
+      let x1 = x0, y1 = y0;
+      while (queue.length) {
+        const key = queue.pop()!;
+        if (settled[f]!.has(key)) established = true;
+        const [cx, cy] = key.split(',').map(Number) as [number, number];
+        x0 = Math.min(x0, cx); y0 = Math.min(y0, cy); x1 = Math.max(x1, cx); y1 = Math.max(y1, cy);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const key = (cx + dx) + ',' + (cy + dy);
+          if (left.delete(key)) queue.push(key);
+        }
+      }
+      // 1〜2マスの小さな点滅は periodic が扱う。ここでは動画ほどの大きさで、動き始めから1秒たったものだけを対象にする
+      // （直前のホバーやクリックの変化が、同じ場所で始まった動きに吸収されないように）
+      if (established && (x1 - x0 + 1) * (y1 - y0 + 1) >= 6) areas.push({ x: x0 * cell, y: y0 * cell, width: (x1 - x0 + 1) * cell, height: (y1 - y0 + 1) * cell });
+    }
+    if (!areas.length) return;
+    frame.changed.forEach((box, b) => {
+      const keys = cellsOf(box);
+      const inside = keys.filter((key) => {
+        const [cx, cy] = key.split(',').map(Number) as [number, number];
+        return areas.some((area) => cx * cell >= area.x && cx * cell < area.x + area.width && cy * cell >= area.y && cy * cell < area.y + area.height);
+      }).length;
+      // 直前（1.5秒以内）にカーソルが止まった近くの変化は、動画の上のメニューやボタンを押した結果かもしれないので残す
+      // （動画そのものほど大きな変化は対象外）
+      const pointed = box.width <= 320 && box.height <= 240
+        && frames.slice(0, f + 1).some((other) => other.cursor && frame.timeUs - other.timeUs <= 1_500_000 && touches(other.cursor, box, 32));
+      if (keys.length && inside >= 0.8 * keys.length && !pointed) ignored.add(f + ':' + b);
+    });
+  });
   return ignored;
 }
 
@@ -596,8 +720,21 @@ export function segmentScreen(input: ScreenFrame[], options: { stableMs?: number
   states: ScreenState[]; transitions: ScreenTransition[];
 } {
   const stableUs = (options.stableMs ?? 300) * 1000;
-  const frames = markAppearingCursors(input);
-  const ignored = periodic(frames);
+  const marked = markAppearingCursors(input);
+  const { ignored, spots } = periodic(marked);
+  // 点滅する印（丸い点など）をカーソルの絵柄と取り違えたものは、カーソルとみなさない
+  // ただし、直前（1秒以内）に近くから動いてきたカーソルは本物（キャレットの点滅のそばの入力欄を押した等）なので残す
+  const arrived = (index: number) => {
+    const cursor = marked[index]!.cursor!;
+    for (let i = index - 1; i >= 0 && marked[index]!.timeUs - marked[i]!.timeUs <= 1_000_000; i--) {
+      const previous = marked[i]!.cursor;
+      if (previous && !touches(previous, cursor, 4) && Math.hypot(previous.x - cursor.x, previous.y - cursor.y) <= 200) return true;
+    }
+    return false;
+  };
+  const frames = spots.length ? marked.map((frame, index) => frame.cursor && spots.some((spot) => frame.timeUs >= spot.startUs - 1_500_000
+    && frame.timeUs <= spot.endUs + 1_500_000 && touches(frame.cursor!, spot.box, 4)) && !arrived(index) ? { ...frame, cursor: null } : frame) : marked;
+  for (const key of animated(frames)) ignored.add(key);
   const effective = frames.map((frame, f) => frame.changed.filter((_, b) => !ignored.has(f + ':' + b)));
   const active = effective.map((boxes, i) => i > 0 && boxes.length > 0);
   const states: ScreenState[] = [];
@@ -624,10 +761,21 @@ export function segmentScreen(input: ScreenFrame[], options: { stableMs?: number
       if (frames[i].cursor) { cursor = frames[i].cursor; break; }
     }
     floor = from;
+    // 押す前にカーソルが通った所の小さな変化（ホバーの強調）で遷移が始まった場合は、遷移の中で止まったカーソルを使う。
+    // 大きな変化（画面の切り替え）より前に止まったものに限る。
+    if (!cursor) {
+      const large = (i: number) => effective[i]!.some((box) => box.width > 160 || box.height > 96);
+      let stop = -1;
+      for (let i = from; i <= to && !large(i); i++) if (frames[i]!.cursor) stop = i;
+      if (stop >= 0 && Array.from({ length: to - stop }, (_, k) => stop + 1 + k).some(large)) { cursor = frames[stop]!.cursor; floor = stop; }
+    }
     // 入力: 入力欄ほどの小さな変化が2回以上続き、ほかの変化（枠の強調など）はその入力を含む範囲に収まる。
     const small = indexes.filter((i) => typingSized(unionBox(effective[i])));
     const typed = small.length ? unionBox(small.flatMap((i) => effective[i])) : null;
-    const typing = small.length >= 2 && !!typed && typingSized(typed) && indexes.every((i) => {
+    // 入力中はふつうマウスを動かさない。入力欄から離れた所でカーソルが動いた変化は、ホバーの戻りなど
+    const area = indexes.length ? unionBox(indexes.flatMap((i) => effective[i]!)) : null;
+    const moved = Array.from({ length: to - from + 1 }, (_, k) => frames[from + k]!.cursor).some((box) => box && area && !touches(box, area, 64));
+    const typing = small.length >= 2 && !!typed && typingSized(typed) && !moved && indexes.every((i) => {
       const box = unionBox(effective[i]);
       return small.includes(i) || box.width <= 640 && box.height <= 160 && within(typed, box, 24);
     });

@@ -319,3 +319,73 @@ test('llmChooser calls an authorized OpenAI-compatible endpoint and validates th
     await tmp.cleanup();
   }
 });
+
+const icons = `<!doctype html><html lang="ja"><body style="margin:0">
+<button aria-label="検索" style="position:fixed;left:600px;top:20px;width:40px;height:40px" onclick="document.getElementById('r').textContent='検索しました'">🔍</button>
+<button aria-label="削除" style="position:fixed;left:700px;top:20px;width:40px;height:40px" onclick="document.getElementById('r').textContent='削除しました'">🗑</button>
+<p id="r" style="margin-top:120px"></p><iframe src="http://ads.ki.test/frame" title="広告"></iframe></body></html>`;
+pages['/icons.html'] = icons;
+/** 録画の位置（1280x720の画面での px）を正規化した矩形 */
+const recorded = (x: number, y: number, w: number, h: number): Target => ({ box: [x / 1280, y / 720, w / 1280, h / 720] });
+
+test('a target known only by its recorded position resolves to the element there, and a destructive one is only suggested', async () => {
+  const body = scenario([
+    go('icons.html'),
+    click(recorded(605, 25, 30, 30), { source: '未確認', expect: [text('検索しました')] }),
+    click(recorded(705, 25, 30, 30), { source: '未確認' }),
+  ]);
+  const output = await verify(body);
+  assert.deepEqual(states(output), ['passed', 'repair', 'failed'], JSON.stringify(output.results));
+  assert.deepEqual(output.results[1].repair?.target, { role: 'button', name: '検索', exact: true });
+  assert.match(output.results[1].repair!.reason, /録画の位置にある要素/);
+  // 取り消せない操作の可能性がある要素は押さず、修正案だけを残す
+  assert.deepEqual(output.results[2].repair?.target, { role: 'button', name: '削除', exact: true });
+  assert.match(output.results[2].message!, /実行しませんでした/);
+});
+
+test('blocked navigation inside an iframe is noted without failing the step', async () => {
+  const output = await verify(scenario([go('icons.html'), click({ role: 'button', name: '検索' })]));
+  assert.deepEqual(states(output), ['passed', 'passed'], JSON.stringify(output.results));
+  assert.match(output.results[0].message!, /埋め込み（iframe）.*http:\/\/ads\.ki\.test/);
+});
+
+test('an expectation misread from the recording is re-read from the page, and an unseen one on an inferred step asks for review', async () => {
+  const visible = (value: string): Expectation => ({ kind: 'visible', target: { text: value } });
+  const body = scenario([
+    go('form.html'),
+    step('fill', { target: { label: 'お名前' }, value: { kind: 'literal', text: '花子' } }),
+    click({ role: 'button', name: '登録' }, { source: '推定', expect: [visible('登録しまレた: 花子')] }),
+    step('assert', { source: '推定', expect: [visible('画像の中の文字')] }),
+    // 人が確かめたステップ（映像）は読み替えず、失敗にする
+    step('assert', { source: '映像', expect: [visible('登録しまレた: 花子')] }),
+  ]);
+  const output = await verify(body);
+  assert.deepEqual(states(output), ['passed', 'passed', 'repair', 'repair', 'failed'], JSON.stringify(output.results));
+  assert.match(output.results[2].message!, /「登録しまレた: 花子」を画面の「登録しました: 花子」に読み替えました/);
+  assert.match(output.results[3].message!, /期待を見直してください/);
+  assert.match(output.results[4].message!, /期待を満たしません/);
+});
+
+test('numbers are never re-read, and a secret is never typed into a field found only by position or a similar name', async () => {
+  const visible = (value: string): Expectation => ({ kind: 'visible', target: { text: value } });
+  const numbers = await verify(scenario([
+    go('form.html'),
+    step('fill', { target: { label: 'お名前' }, value: { kind: 'literal', text: '100' } }),
+    click({ role: 'button', name: '登録' }, { source: '推定', expect: [visible('登録しました: 200')] }),
+  ]));
+  assert.match(numbers.results[2].message!, /期待を見直してください/);
+  assert.doesNotMatch(numbers.results[2].message!, /読み替えました/);
+
+  const redactor = new Redactor([{ name: 'SALES_PASSWORD', value: secret }]);
+  const output = await verify(scenario([
+    go('form.html'),
+    // 録画の位置にはお名前の欄があるが、秘密の値は位置では入れない
+    step('fill', { source: '推定', target: { label: 'パスワードの欄', box: [0, 0, 1, 1] }, value: { kind: 'secret', name: 'SALES_PASSWORD' } }),
+  ], { secrets: ['SALES_PASSWORD'] }), {
+    redactor, secretPolicies: { SALES_PASSWORD: { origins: [origin], passwordOnly: false } }, resolveSecret: async () => secret,
+  });
+  assert.equal(output.results[1].state, 'repair', JSON.stringify(output.results));
+  assert.equal(output.results[1].used, null);
+  assert.match(output.results[1].message!, /実行せずに続けました/);
+  assert.equal(JSON.stringify(output).includes(secret), false);
+});

@@ -192,15 +192,25 @@ export type DocumentLayout = { title: string; introduction: string; order: strin
 export const captureKinds = ['camera', 'screen'] as const;
 export type CaptureKind = (typeof captureKinds)[number];
 
-/** 画面録画の設定。roiは原本の表示座標（回転適用後）での共有範囲。nullなら全体。 */
+/** URLの記録の1件。録画の開始からの時刻と、その時点から表示していたURL（クエリとフラグメントは持たない）。 */
+export type NavigationEntry = { atUs: number; url: string };
+/**
+ * 画面録画の設定。roiは原本の表示座標（回転適用後）での共有範囲。nullなら全体。
+ * navigationは録画とは別に受け取るURLの記録（録画にはURLが写らないため）。Teamsの録画などでは、人が開始URLだけを入れる。
+ */
 export type ScreenSettings = {
   roi: { x: number; y: number; width: number; height: number } | null;
+  navigation?: NavigationEntry[];
 };
 export const screenSettingsSchema = Type.Object({
   roi: Type.Union([Type.Object({
     x: Type.Integer({ minimum: 0, maximum: 20000 }), y: Type.Integer({ minimum: 0, maximum: 20000 }),
     width: Type.Integer({ minimum: 16, maximum: 20000 }), height: Type.Integer({ minimum: 16, maximum: 20000 }),
   }, strict), Type.Null()]),
+  navigation: Type.Optional(Type.Array(Type.Object({
+    atUs: Type.Integer({ minimum: 0, maximum: 24 * 3600 * 1_000_000 }),
+    url: Type.String({ pattern: '^https?://[^/\\s?#@]+(/[^\\s?#]*)?$', maxLength: 2000 }),
+  }, strict), { maxItems: 500 })),
 }, strict);
 
 export const providerKinds = ['audio', 'transcript', 'screen', 'narration'] as const;

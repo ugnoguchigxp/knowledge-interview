@@ -598,7 +598,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   // -------------------------------------------------------------------------
   // 画面操作の習得
   // -------------------------------------------------------------------------
-  app.put<{ Params: { asset: string }; Body: { capture: CaptureKind; settings: { roi: NonNullable<Asset['screen']['roi']> | null } } }>(
+  app.put<{ Params: { asset: string }; Body: { capture: CaptureKind; settings: Asset['screen'] } }>(
     '/api/assets/:asset/screen', { schema: { body: Type.Object({ capture: Type.Enum(captureKinds), settings: screenSettingsSchema }, strict) } },
     async (req) => publicAsset(store.setScreen(req.params.asset, actor(req), req.body.capture, req.body.settings)));
   app.post<{ Params: { asset: string } }>('/api/assets/:asset/screen/detect', async (req) => {

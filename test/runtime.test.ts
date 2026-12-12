@@ -188,7 +188,7 @@ test('guardOrigins blocks top-level navigation to other origins', async () => {
   const page = await context.newPage();
   await page.goto(DEMO_ORIGIN + '/login.html');
   await assert.rejects(page.goto('http://other.ki.test/x'), /ERR_BLOCKED_BY_CLIENT/);
-  assert.deepEqual(events.filter((event) => event.type === 'origin-blocked'), [{ type: 'origin-blocked', origin: 'http://other.ki.test' }]);
+  assert.deepEqual(events.filter((event) => event.type === 'origin-blocked'), [{ type: 'origin-blocked', origin: 'http://other.ki.test', topLevel: true }]);
   // 許可した接続先へは遷移でき、iframeや同一接続先の画面は止まらない
   const next = await context.newPage();
   await next.goto(DEMO_ORIGIN + '/login.html');

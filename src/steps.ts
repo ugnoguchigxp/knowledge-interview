@@ -9,13 +9,14 @@ import { Value } from 'typebox/value';
 import { Problem, type Config } from './config.js';
 import {
   expectationKinds, expectationSchema, stepSchema, targetCoreSchema, type Expectation, type Mode,
-  type ProviderKind, type ScenarioBody, type ScreenSettings, type Segment, type Step, type Target,
+  type NavigationEntry, type ProviderKind, type ScenarioBody, type ScreenSettings, type Segment, type Step, type Target,
 } from './contracts.js';
 import { containedPath, extractFrames, ffmpegBase, type FrameSample } from './media.js';
 import { run } from './process.js';
 import { localModel } from './providers.js';
 import { looksMaskedText, looksSecretLabel, type Redactor } from './redact.js';
 import { displaySize, sampleScreen, type Box, type ScreenFrame, type ScreenTransition } from './screen.js';
+import { cleanUrl, urlAt } from './navigation.js';
 import type { Asset, StoredEvidence } from './store.js';
 
 /** OCRの1行。boxは画像に対する0〜1の [x, y, width, height]。 */
@@ -193,13 +194,16 @@ type Context = {
 const newLines = (context: Context) => context.after.filter((line) => meets(lineBox(line), context.region, 0.01)
   && norm(line.text).length >= 2 && !context.before.some((other) => norm(other.text) === norm(line.text)));
 
+/** ロゴや図を文字として読んだらしい行（文字の間に引用符や縦線が挟まる「DYouTube"P」など）は確認に使わない。 */
+const plausible = (text: string) => !/[\p{L}\p{N}]["'`´|\\][\p{L}\p{N}]/u.test(text.replace(/(\p{L})'(s|t|re|ll|ve|d|m)\b/gu, '$1$2'));
+
 /**
  * 操作後に現れた文字のうち、確認に向く見出し・通知。入力欄らしい横長の行と、画面内に複数ある文字
  * （Playwrightで1つに決まらない）は除き、大きな文字のうち最も上にあるものを選ぶ。
  */
 function headline(context: Context): OcrLine | undefined {
   const texts = context.after.map((line) => norm(line.text));
-  const unique = newLines(context).filter((line) => line.box[2] <= 0.4 && /[\p{L}]{2}/u.test(line.text) && texts.filter((text) => text.includes(norm(line.text))).length === 1);
+  const unique = newLines(context).filter((line) => line.box[2] <= 0.4 && /[\p{L}]{2}/u.test(line.text) && plausible(line.text) && texts.filter((text) => text.includes(norm(line.text))).length === 1);
   const tallest = Math.max(0, ...unique.map((line) => line.box[3]));
   return unique.filter((line) => line.box[3] >= 0.75 * tallest).sort((a, b) => a.box[1] - b.box[1])[0];
 }
@@ -231,19 +235,81 @@ function effectTarget(context: Context): OcrLine | undefined {
   return new Set(found.map((line) => norm(line.text))).size === 1 ? found[0] : undefined;
 }
 
+/** 1文字だけの英数字・記号（アイコンの読み取り）。漢字・かな1文字のボタンは名前として使う。 */
+const iconLike = (text: string) => {
+  const chars = [...norm(text)];
+  return chars.length < 2 && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
+};
+
 function nearestLine(context: Context): OcrLine | null {
   if (!context.click) return null;
   const { x, y } = context.click;
   let best: { line: OcrLine; distance: number } | null = null;
   for (const line of context.before) {
-    if (looksMaskedText(line.text)) continue;
+    // アイコン（虫眼鏡を「Q」「9」と読む等）の1文字は名前にしない。位置の指定として残し、検証時に今の画面の要素で決める
+    if (looksMaskedText(line.text) || iconLike(line.text)) continue;
     const [bx, by, bw, bh] = line.box;
     const dx = Math.max(bx - x, 0, x - (bx + bw)) * context.aspect;
-    const dy = Math.max(by - y, 0, y - (by + bh));
+    // 縦のずれを重く見る。リンクやボタンは文字より横に広く、押した行の文字の方が、近くの別の行の文字より確か
+    const dy = 2 * Math.max(by - y, 0, y - (by + bh));
     const distance = Math.hypot(dx, dy);
     if (distance < (best?.distance ?? Infinity)) best = { line, distance };
   }
-  return best && best.distance <= 0.04 ? best.line : null;
+  return best && best.distance <= 0.05 ? best.line : null;
+}
+
+/**
+ * 操作前の文字の半分以上が操作後に見えない（画面が切り替わった）か。
+ * 同じ文字か、ほぼ同じ位置の似た文字（OCRの揺れ「8 ログイン」「& ログイン」）が残っていれば、残ったとみなす。
+ */
+function replaced(before: OcrLine[], after: OcrLine[]): boolean {
+  const remaining = new Set(after.map((line) => norm(line.text)));
+  const centre = (line: OcrLine) => [line.box[0] + line.box[2] / 2, line.box[1] + line.box[3] / 2] as const;
+  const kept = before.filter((line) => remaining.has(norm(line.text)) || after.some((other) => {
+    const [[ax, ay], [bx, by]] = [centre(line), centre(other)];
+    return Math.abs(ax - bx) <= 0.03 && Math.abs(ay - by) <= 0.03 && alike(line.text, other.text);
+  }));
+  return kept.length < 0.5 * before.length;
+}
+
+/** 文字の半分以上が共通する（同じ文言の読み違いとみなす）。 */
+function alike(a: string, b: string): boolean {
+  const [x, y] = [[...norm(a)], [...norm(b)]];
+  if (!x.length || !y.length) return false;
+  return x.filter((char) => y.includes(char)).length >= 0.5 * Math.max(x.length, y.length);
+}
+
+/**
+ * 入力欄をクリックして入力した: クリックした行に新しい文字が現れ、そこにあった文字（placeholder）が消えた。
+ * 入力候補の一覧が同時に開く検索欄では変化が大きく、入力の連続変化として切り出せないため、文字の位置で判定する。
+ * ボタンの文言の切り替え（「フォロー」→「フォロー中」）は、新旧の文字の一方が他方を含むので除く。
+ */
+function typedAtClick(context: Context): { text: string; placeholder: OcrLine | null; line: OcrLine } | null {
+  const { click, before, after, region } = context;
+  if (!click || context.transition.scroll) return null;
+  // 画面が切り替わった（操作前の文字の半分以上が消えた）なら入力ではない。文字が少ない画面では面積で判断する
+  if (before.length >= 4 ? replaced(before, after) : region.w * region.h >= 0.5) return null;
+  const row = (line: OcrLine) => click.y >= line.box[1] - 0.01 && click.y <= line.box[1] + line.box[3] + 0.01;
+  const known = new Set(before.map((line) => norm(line.text)));
+  const line = after.filter((candidate) => row(candidate) && !known.has(norm(candidate.text)) && norm(candidate.text).length >= 2
+    && !looksMaskedText(candidate.text) && candidate.box[2] <= 0.6 && candidate.box[3] <= 0.08
+    && click.x >= candidate.box[0] - 0.02 && click.x <= candidate.box[0] + candidate.box[2] + 0.35)
+    .sort((a, b) => Math.abs(a.box[0] + a.box[2] / 2 - click.x) - Math.abs(b.box[0] + b.box[2] / 2 - click.x))[0];
+  if (!line) return null;
+  const overlaps = (other: OcrLine) => other.box[0] < line.box[0] + line.box[2] && line.box[0] < other.box[0] + other.box[2];
+  const gone = new Set(after.map((other) => norm(other.text)));
+  const previous = before.filter((other) => row(other) && overlaps(other));
+  const placeholder = previous.find((other) => !gone.has(norm(other.text))) ?? null;
+  // 同じ場所の文字が残っている（入力ではない表示の更新）、または文言の切り替え
+  if (previous.length && !placeholder) return null;
+  if (placeholder && (norm(line.text).includes(norm(placeholder.text)) || norm(placeholder.text).includes(norm(line.text)))) return null;
+  // 押したボタンの見た目が変わって読み違えた（「検索」→「検褱」）: 新旧の文字の半分以上が共通
+  if (placeholder && alike(placeholder.text, line.text)) return null;
+  let text = line.text.trim();
+  // 入力欄の左のアイコン（虫眼鏡など）を1文字として読んだもの
+  const icon = /^(\S)\s+(.{2,})$/u.exec(text);
+  if (icon && placeholder && line.box[0] < placeholder.box[0] - 0.005) text = icon[2]!;
+  return { text, placeholder, line };
 }
 
 const shortText = (text: string) => [...text.trim()].slice(0, 200).join('');
@@ -266,8 +332,9 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
   const base = { expect: [] as Expectation[], source: '推定' as Step['source'] };
   const label = nearestLabel([...before, ...after], context.core);
   const here = (line: OcrLine) => share(lineBox(line), context.core) >= 0.3;
+  // 同じ場所の文字の読み違い（押したボタンの見た目の変化で「検索」→「検褱」）は入力した文字に数えない
   const typed = after.filter((line) => here(line) && norm(line.text) !== norm(label?.text ?? '')
-    && !before.some((other) => here(other) && norm(other.text) === norm(line.text)))
+    && !before.some((other) => here(other) && (norm(other.text) === norm(line.text) || share(lineBox(other), lineBox(line)) >= 0.5 && alike(other.text, line.text))))
     .sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
   const clickedInside = !!context.click && meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, 0.02);
   // 1回しか変化が見えなかった入力: クリックがなく、ごく小さな範囲に新しい文字が現れた
@@ -276,8 +343,13 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
       && line.box[2] >= 2 * line.box[3] && norm(line.text) !== norm(label.text)));
   if (transition.typing || smallTyped || inputShaped && !transition.scroll && (!clickedInside || typed.length > 0)) {
     const secret = secretInput(region, before, after);
-    const name = secret ? (secret.label ?? label?.text ?? null) : label?.text ?? null;
-    const target: Target = name ? { label: name.slice(0, 200), box: regionBox } : { role: 'textbox', box: regionBox };
+    // 入力欄の中にあって入力とともに消えた文字は placeholder。離れたラベルより確かな手がかりなので優先する
+    const remaining = new Set(after.map((line) => norm(line.text)));
+    const placeholder = secret ? undefined : before.find((line) => here(line) && !remaining.has(norm(line.text)) && !looksMaskedText(line.text)
+      && !iconLike(line.text) && !typed.some((entry) => alike(entry.text, line.text)));
+    const name = secret ? (secret.label ?? label?.text ?? null) : placeholder?.text ?? label?.text ?? null;
+    const target: Target = placeholder ? { placeholder: placeholder.text.slice(0, 200), box: regionBox }
+      : name ? { label: name.slice(0, 200), box: regionBox } : { role: 'textbox', box: regionBox };
     if (secret) {
       return { ...base, action: 'fill', target, value: { kind: 'secret', name: names.secret(secret.label) },
         intent: intentOf(context, name ? '「' + name + '」を入力する' : '秘密情報を入力する'), note: '値は録画から読み取っていません。' };
@@ -295,6 +367,27 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
     return { ...base, action: 'fill', target, intent,
       value: hit ? { kind: 'secret', name: hit } : { kind: 'literal', text: text.slice(0, 2000) } };
   }
+  const clickTyped = typedAtClick(context);
+  if (clickTyped) {
+    const { text, placeholder, line } = clickTyped;
+    // パスワード欄なら、読めた文字があっても値にしない（入力経路と同じ扱い）
+    const secret = secretInput(region, before, after)
+      ?? (placeholder && looksSecretLabel(placeholder.text) ? { label: placeholder.text } : null)
+      ?? (label && looksSecretLabel(label.text) ? { label: label.text } : null);
+    if (secret) {
+      const name = secret.label ?? placeholder?.text ?? label?.text ?? null;
+      const target: Target = placeholder ? { placeholder: placeholder.text.slice(0, 200), box: tuple(lineBox(line)) }
+        : name ? { label: name.slice(0, 200), box: tuple(lineBox(line)) } : { role: 'textbox', box: tuple(lineBox(line)) };
+      return { ...base, action: 'fill', target, value: { kind: 'secret', name: names.secret(secret.label) },
+        intent: intentOf(context, name ? '「' + name + '」を入力する' : '秘密情報を入力する'), note: '値は録画から読み取っていません。' };
+    }
+    const name = placeholder?.text ?? label?.text ?? null;
+    const box = tuple(placeholder ? { x: Math.min(line.box[0], placeholder.box[0]), y: line.box[1], w: Math.max(line.box[0] + line.box[2], placeholder.box[0] + placeholder.box[2]) - Math.min(line.box[0], placeholder.box[0]), h: line.box[3] } : lineBox(line));
+    const target: Target = placeholder ? { placeholder: placeholder.text.slice(0, 200), box } : label ? { label: label.text.slice(0, 200), box } : { role: 'textbox', box };
+    const hit = redactor.contains(text)[0] ?? markedSecret(text);
+    return { ...base, action: 'fill', target, intent: intentOf(context, name ? '「' + name + '」に入力する' : '入力する'),
+      value: hit ? { kind: 'secret', name: hit } : { kind: 'literal', text: text.slice(0, 2000) } };
+  }
   const expected = headline(context);
   const expect: Expectation[] = expected ? [{ kind: 'visible', target: { text: expected.text.slice(0, 200) } }] : [];
   const clicked = (line: OcrLine, note?: string): ReturnType<typeof inferByRules> => {
@@ -305,6 +398,10 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
         ...(within ? { within: [within] } : {}), box: tuple({ x, y, w, h }) }, ...(note ? { note } : {}) };
   };
   if (context.click) {
+    // 押した位置から離れた所の小さな変化で、文字も変わらない（カーソルが動き出した跡、キャレットなど）は操作ではない。
+    // チェックボックスのように押した所そのものが変わる場合は残す
+    const away = !meets({ x: context.click.x, y: context.click.y, w: 0, h: 0 }, region, 0.03);
+    if (away && region.w * region.h < 0.002 && !newLines(context).length) return null;
     const line = nearestLine(context);
     if (line) return clicked(line);
     // 文字を読み取れていて、対象の文字も文字の変化もない小さな変化（クリックの波紋の名残など）は操作に数えない
@@ -314,7 +411,9 @@ function inferByRules(context: Context, names: Names, redactor: Redactor): Omit<
       target: { box: tuple({ x: x - 0.02, y: y - 0.02, w: 0.04, h: 0.04 }) },
       note: '録画の画面から押した対象の文字を読み取れませんでした。' };
   }
-  const effect = effectTarget(context);
+  // 画面全体が切り替わったときは、文言の出入りが多く「押した対象」を文言から推定できない
+  const switched = region.w * region.h >= 0.5 && (before.length < 4 || replaced(before, after));
+  const effect = switched ? undefined : effectTarget(context);
   if (effect) return clicked(effect, 'クリック位置が録画に写っていないため、操作後に現れた文言から対象を推定しました。');
   if (region.w * region.h >= 0.5) {
     if (context.first) {
@@ -426,6 +525,73 @@ const reasons = { before: '操作前の画面', after: '操作後の画面' } as
 type Draft = { context: Context; step: NonNullable<ReturnType<typeof inferByRules>>; pair: Shot[]; index: number };
 
 /** 画面録画を解析し、ステップの証拠画像と、シナリオの下書きを返す。 */
+/**
+ * URLの記録をステップに反映する。録画にはURLが写らないため、開くURL、接続先、遷移後のURLの確認は別に受け取った記録から作る。
+ *
+ * - 録画の開始時に表示していたURLを、最初の navigate の遷移先にする。最初が navigate でなければ、開く手順を先頭に加える。
+ * - 手順の間にURLが変わったら、その手順に url の期待（パスの部分一致）を加える。待機だけの手順でURLが変わった場合は、
+ *   アドレスバーやブックマークからの移動かもしれないため、注記で人に確認を求める（操作は変えない）。
+ */
+export function applyNavigation(steps: Step[], navigation: readonly NavigationEntry[]): { steps: Step[]; origins: string[]; startUrl: string | null } {
+  if (!navigation.length || !steps.length) return { steps, origins: [], startUrl: null };
+  let origins = [...new Set(navigation.map((entry) => new URL(entry.url).origin))].filter((origin) => origin.length <= 200);
+  // 録画の開始時のURL。ページの読み込みは映像に先に現れ、遷移の確定（記録の時刻）が遅れることがあるため、
+  // 最初の操作（navigate 以外）より前にある記録の先頭を開始のURLとする
+  const firstSpan = steps.find((step) => step.span)?.span;
+  const firstAction = steps.find((step) => step.span && step.action !== 'navigate')?.span;
+  const startUrl = urlAt(navigation, firstSpan?.startUs ?? 0)
+    ?? (navigation[0]!.atUs < (firstAction?.startUs ?? Infinity) ? navigation[0]!.url : null);
+  const base = startUrl ? new URL(startUrl).origin : origins[0] ?? new URL(navigation[0]!.url).origin;
+  // 開始の接続先を先頭にする（件数の上限で切るときに残す）
+  origins = [base, ...origins.filter((origin) => origin !== base)];
+  const relative = (url: string) => { const parsed = new URL(url); return parsed.origin === base ? parsed.pathname : parsed.origin + parsed.pathname; };
+  let result = steps.map((step) => ({ ...step, expect: [...step.expect] }));
+  if (startUrl) {
+    const first = result[0]!;
+    const note = 'URLの記録から、録画の開始時に表示していた ' + startUrl + ' を開きます。';
+    if (first.action === 'navigate') {
+      if (!first.url) result[0] = { ...first, url: { kind: 'literal', text: relative(startUrl) }, source: first.source === '未確認' ? '推定' : first.source, note };
+    } else if (first.action !== 'human' || result.length > 1) {
+      result.unshift({
+        id: 'st-000', action: 'navigate', url: { kind: 'literal', text: relative(startUrl) }, expect: [], intent: '画面を開く', source: '推定',
+        span: null, segmentIds: [], evidence: {}, destructive: false, knowledgeIds: [], note,
+      });
+    }
+  }
+  for (let index = 0; index < result.length; index++) {
+    const step = result[index]!;
+    if (!step.span || step.action === 'navigate') continue;
+    const next = result.slice(index + 1).find((entry) => entry.span)?.span;
+    const end = next ? next.startUs : step.span.endUs + 3_000_000;
+    const before = urlAt(navigation, step.span.startUs);
+    const after = urlAt(navigation, end);
+    if (!after || after === before) continue;
+    const path = relative(after);
+    // パスが「/」だけの部分一致は何にでも当てはまる
+    const text = path === '/' ? (new URL(after).origin === base ? null : after) : path;
+    if (!text || step.expect.length >= 5 || step.expect.some((entry) => entry.kind === 'url')) continue;
+    const moved = step.action === 'wait'
+      ? 'この間にURLが ' + after + ' に変わりました。アドレスバーやブックマークからの移動であれば、操作を「移動」に変えてください。'
+      : '';
+    result[index] = { ...step, expect: [...step.expect, { kind: 'url', text: { kind: 'literal', text } }],
+      ...(moved ? { note: (step.note ? step.note + ' ' : '') + moved } : {}) };
+  }
+  result = result.map((step, index) => ({ ...step, id: 'st-' + String(index + 1).padStart(3, '0') }));
+  return { steps: result, origins, startUrl };
+}
+
+/** 画面の上端（アドレスバー）に写ったURLらしい文字。録画の解像度やウィンドウの範囲によっては読めない。 */
+export function addressBarUrl(lines: readonly OcrLine[]): string | null {
+  for (const line of [...lines].filter((entry) => entry.box[1] < 0.1).sort((a, b) => a.box[1] - b.box[1])) {
+    const text = line.text.normalize('NFKC').trim();
+    const match = /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(\/\S*)?$/i.exec(text);
+    if (!match) continue;
+    const url = cleanUrl((/^https?:/i.test(text) ? '' : 'https://') + text);
+    if (url) return url;
+  }
+  return null;
+}
+
 export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evidence: StoredEvidence[]; body: ScenarioBody }> {
   const { config, asset, settings, original, segments, mode, directory, prefix, signal, notices, redactor, secretNames, existing } = input;
   const info = asset.info;
@@ -622,8 +788,9 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     }
 
     // --- ステップとシナリオ ---
+    // 接続先は操作を許す範囲なので、ページ本文に書かれたURLからは作らない。画面の上端（アドレスバー）に写ったものだけを候補にする
     const origins = new Set<string>();
-    for (const line of flat.flatMap((shot) => shot.lines)) {
+    for (const line of flat.flatMap((shot) => shot.lines).filter((entry) => entry.box[1] < 0.1)) {
       for (const match of line.text.normalize('NFKC').matchAll(/https?:\/\/[^\s/?#"'<>()（）、。]+/gi)) {
         try { origins.add(new URL(match[0]).origin); } catch { /* 読み取りの誤りは無視する */ }
       }
@@ -642,6 +809,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       return Value.Check(stepSchema, candidate) ? groundStep(candidate, context.before, context.after, originList) : null;
     };
     const steps: Step[] = [];
+    let excluded = 0;
     for (const draft of drafts) {
       const { context } = draft;
       const modelled = modelSteps.get(draft.index);
@@ -657,9 +825,47 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
         step = assemble(draft, { ...modelled, ...(target ? { target } : {}), source: '映像' });
       }
       step ??= assemble(draft, draft.step);
+      if (!step) { excluded++; continue; }
+      const last = steps.at(-1);
+      // 押してから少し遅れて画面が切り替わった（クリックの効果）。切り替えの待ちは押した操作に含める
+      if (step && last && step.action === 'wait' && last.action === 'click' && last.span && step.span
+        && step.span.startUs - last.span.endUs <= 2_500_000) {
+        steps[steps.length - 1] = {
+          ...last, span: { startUs: last.span.startUs, endUs: step.span.endUs },
+          expect: step.expect.length ? step.expect : last.expect,
+          evidence: { ...(last.evidence.before ? { before: last.evidence.before } : {}), ...(step.evidence.after ? { after: step.evidence.after } : {}) },
+          segmentIds: [...new Set([...last.segmentIds, ...step.segmentIds])].slice(0, 20),
+        };
+        continue;
+      }
+      // 入力欄を押してから入力した: 押した操作は入力に含める（fill が入力欄を選ぶ）
+      const clickBox = last?.target?.box;
+      const fillBox = step?.target?.box;
+      const fieldName = (target: Target | undefined) => norm(target?.placeholder ?? target?.label ?? target?.name ?? target?.text ?? '');
+      const sameField = !fieldName(last?.target) || fieldName(last?.target) === fieldName(step?.target);
+      if (step && last && step.action === 'fill' && last.action === 'click' && sameField && clickBox && fillBox && last.span && step.span
+        && step.span.startUs - last.span.endUs <= 1_500_000
+        && clickBox[0] + clickBox[2] / 2 >= fillBox[0] - 0.05 && clickBox[0] + clickBox[2] / 2 <= fillBox[0] + fillBox[2] + 0.05
+        && clickBox[1] + clickBox[3] / 2 >= fillBox[1] - 0.05 && clickBox[1] + clickBox[3] / 2 <= fillBox[1] + fillBox[3] + 0.05) {
+        steps[steps.length - 1] = { ...step, id: last.id, span: { startUs: last.span.startUs, endUs: step.span.endUs },
+          evidence: { ...(last.evidence.before ? { before: last.evidence.before } : {}), ...(step.evidence.after ? { after: step.evidence.after } : {}) },
+          segmentIds: [...new Set([...last.segmentIds, ...step.segmentIds])].slice(0, 20) };
+        continue;
+      }
+      // 入力の直後、入力欄の中で名前の分からないクリック（候補の一覧の更新など）は、入力の続き
+      const box = step?.target?.box;
+      const lastBox = last?.target?.box;
+      if (step && last && step.action === 'click' && last.action === 'fill' && box && lastBox && last.span && step.span
+        && !(step.target!.role || step.target!.name || step.target!.label || step.target!.text || step.target!.placeholder || step.target!.testId)
+        && step.span.startUs - last.span.endUs <= 1_500_000
+        && box[0] + box[2] / 2 >= lastBox[0] - 0.05 && box[0] + box[2] / 2 <= lastBox[0] + lastBox[2] + 0.05
+        && box[1] + box[3] / 2 >= lastBox[1] - 0.05 && box[1] + box[3] / 2 <= lastBox[1] + lastBox[3] + 0.05) {
+        steps[steps.length - 1] = { ...last, span: { startUs: last.span.startUs, endUs: step.span.endUs } };
+        continue;
+      }
       if (step) steps.push({ ...step, id: 'st-' + String(steps.length + 1).padStart(3, '0') });
     }
-    if (steps.length < drafts.length) notices.push('形式を確認できない手順 ' + (drafts.length - steps.length) + ' 件を除外しました。');
+    if (excluded) notices.push('形式を確認できない手順 ' + excluded + ' 件を除外しました。');
     if (!steps.length) {
       notices.push('操作として扱える画面の変化を検出できませんでした。');
       steps.push({
@@ -667,13 +873,41 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
         expect: [], intent: '', source: '未確認', span: null, segmentIds: [], evidence: {}, destructive: false, knowledgeIds: [],
       });
     }
+    // URLの記録（録画とは別に受け取る）。登録済みの秘密情報を含むURLは使わない
+    let hidden = 0;
+    const navigation = (settings.navigation ?? []).filter((entry) => {
+      const clean = cleanUrl(entry.url);
+      if (clean && redactor.text(clean) === clean) return true;
+      hidden++;
+      return false;
+    });
+    if (hidden) notices.push('秘密情報を含むか、使えない形のURLの記録 ' + hidden + ' 件は使いませんでした。');
+    const applied = applyNavigation(steps, navigation);
+    steps.splice(0, steps.length, ...applied.steps);
+    // URLの記録があれば、接続先は記録から作る（文字の読み取りより確か）。接続先は操作を許す範囲なので、増やしたことを人に確認する
+    if (applied.origins.length) {
+      originList.splice(0, originList.length, ...applied.origins.slice(0, 10));
+      if (applied.origins.length > 10) notices.push('URLの記録の接続先が10件を超えたため、先頭の10件だけを接続先にしました。');
+    }
+    const firstLines = drafts[0] ? [...drafts[0].context.before, ...drafts[0].context.after] : [];
+    const seen = applied.startUrl ? null : addressBarUrl(firstLines);
+    if (seen && steps[0]?.action === 'navigate' && !steps[0].url) {
+      steps[0] = { ...steps[0], note: (steps[0].note ? steps[0].note + ' ' : '') + '画面の上端に「' + seen + '」と写っています（文字の読み取り）。正しいか確認してください。' };
+    }
     const secrets = [...new Set(steps.flatMap((step) => step.value?.kind === 'secret' ? [step.value.name] : []))].sort();
     const questions: string[] = [];
     if (!originList.length) questions.push('接続先（origins）を設定してください。');
+    if (applied.origins.length > 1) {
+      questions.push(('URLの記録から接続先を ' + Math.min(10, applied.origins.length) + ' 件設定しました（' + originList.join('、')
+        + '）。ログインや決済の外部サービスなど、検証で操作を許してよい接続先だけが残っているか確認してください。').slice(0, 500));
+    }
     if (secrets.some((name) => !registered.includes(name))) {
       questions.push('録画で値を読み取れない入力があります。保管庫に秘密情報を登録し、対応する名前を確認してください（' + secrets.filter((name) => !registered.includes(name)).join('、') + '）。');
     }
-    if (steps.some((step) => step.action === 'navigate' && !step.url)) questions.push('最初に開く画面のURL（baseUrlからの相対パスでもよい）を指定してください。');
+    if (steps.some((step) => step.action === 'navigate' && !step.url)) {
+      questions.push('録画からはURLを読み取れません。最初に開いた画面のURLを、画面録画の設定の「URLの記録」に入れて解析し直すか、'
+        + '最初の手順の遷移先（baseUrlからの相対パスでもよい）に指定してください。');
+    }
     const unconfirmed = steps.filter((step) => step.source === '未確認').length;
     if (unconfirmed) questions.push('録画や画面の文字から裏付けを確認できなかった手順が ' + unconfirmed + ' 件あります。内容を確認してください。');
     return {
@@ -684,7 +918,8 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
         baseUrl: { kind: 'param', name: 'BASE_URL' },
         origins: originList,
         parameters: [{ name: 'BASE_URL', kind: 'param', description: '操作する画面の基準URL（例 https://example.com）',
-          ...(originList[0] ? { example: originList[0] } : {}) }],
+          ...(applied.startUrl ? { example: new URL(applied.startUrl).origin } : originList[0] ? { example: originList[0] }
+            : seen ? { example: new URL(seen).origin } : {}) }],
         secrets, steps, questions,
       },
     };

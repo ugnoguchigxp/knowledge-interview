@@ -19,7 +19,8 @@ export type RuntimeEvent =
   | { type: 'human-wait'; id: string }
   | { type: 'human-done'; id: string; skipped: boolean }
   | { type: 'destructive'; label: string; allowed: boolean }
-  | { type: 'origin-blocked'; origin: string };
+  /** topLevel=false は埋め込み（iframe）の遷移。遮断はするが、操作の失敗とはみなさない（広告・ログイン部品など） */
+  | { type: 'origin-blocked'; origin: string; topLevel: boolean };
 
 export type RuntimeOptions = {
   /** OSの資格情報ストアのサービス名に使うプロジェクトID */
@@ -107,7 +108,7 @@ export async function guardOrigins(target: Page | BrowserContext): Promise<void>
     const web = /^https?:/i.test(url);
     const blocked = navigation && (web ? !allowed.has(origin) : topLevel && url !== 'about:blank');
     if (blocked) {
-      emit({ type: 'origin-blocked', origin });
+      emit({ type: 'origin-blocked', origin, topLevel });
       await route.abort('blockedbyclient');
       return;
     }

@@ -130,7 +130,8 @@ test('analyzeScreen infers click, fill and expectation from injected OCR, ground
     line(key, ...rel(102, 53, 224, 20)),
     line('Save', ...rel(200, 120, 160, 48)),
     line('Name', ...rel(200, 470, 80, 10)),
-    line('https://app.example.com/orders', ...rel(300, 600, 300, 20)),
+    line('https://app.example.com/orders', ...rel(700, 42, 300, 20)),
+    line('http://docs.example.net/help', ...rel(300, 600, 300, 20)),
     ...(path.includes('001-after') ? [line('Saved', ...rel(530, 180, 220, 14))] : []),
     ...(path.includes('002-after') ? [line('Hello', ...rel(210, 512, 90, 16))] : []),
   ]);
@@ -247,4 +248,29 @@ test('analyzeScreen uses a model result when it validates and falls back to rule
   assert.equal(evidence.length, 4);
   assert.deepEqual(await Promise.all(evidence.map((entry) => stat(containedPath(input.directory, entry.path)).then(() => true))), [true, true, true, true]);
   assert.equal(await stat(containedPath(input.directory, 'p1-step-001-before.model.png')).catch(() => null), null);
+});
+
+test('analyzeScreen reads a click into a search box followed by typing as fill, even when a suggestion list opens', { timeout: 180_000 }, async (t) => {
+  const { input } = await setup(t);
+  // 1件目の遷移（約4秒、クリック位置 267,147）: クリックした行の placeholder「検索」が消え、入力した文字（左に虫眼鏡を「Q」と読む）が現れる
+  const ocr = async (paths: string[]): Promise<OcrLine[][]> => paths.map((path) => [
+    line('ホーム', ...rel(100, 300, 60, 16)), line('設定', ...rel(100, 340, 60, 16)),
+    line('ヘルプ', ...rel(100, 380, 60, 16)), line('ログイン', ...rel(900, 140, 80, 16)),
+    ...(path.includes('001-before') ? [line('検索', ...rel(230, 140, 40, 16))] : []),
+    ...(path.includes('001-after') || path.includes('002') ? [line('Q Playwright', ...rel(210, 140, 120, 16)), line('playwright tutorial', ...rel(230, 190, 200, 16))] : []),
+  ]);
+  const { body } = await analyzeScreen({ ...input, ocr });
+  const fill = body.steps[0]!;
+  assert.equal(fill.action, 'fill', JSON.stringify(body.steps));
+  assert.equal(fill.target?.placeholder, '検索');
+  assert.deepEqual(fill.value, { kind: 'literal', text: 'Playwright' });
+
+  // 押したボタンの文字の読み違い（「検索」→「検褱」）は入力ではない
+  const misread = async (paths: string[]): Promise<OcrLine[][]> => paths.map((path) => [
+    line('ホーム', ...rel(100, 300, 60, 16)), line('設定', ...rel(100, 340, 60, 16)), line('ヘルプ', ...rel(100, 380, 60, 16)),
+    line(path.includes('001-after') ? '検褱' : '検索', ...rel(250, 140, 40, 16)),
+  ]);
+  const second = await analyzeScreen({ ...input, ocr: misread, prefix: 'p2' });
+  assert.equal(second.body.steps[0]!.action, 'click', JSON.stringify(second.body.steps));
+  assert.equal(second.body.steps[0]!.target?.name, '検索');
 });

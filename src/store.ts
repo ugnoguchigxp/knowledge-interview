@@ -7,11 +7,12 @@ import {
   paramNamePattern, roles, type CandidateGroup, type CaptureKind, type DocumentLayout, type Evidence, type Job, type JobScope, type JobState,
   type KnowledgeBody, type KnowledgeInput, type KnowledgeItem, type KnowledgeRevision, type MediaInfo,
   type Mode, type ProjectInput, type ProviderKind, type Role, type ScenarioBody, type ScenarioInput, type ScenarioItem,
-  type ScenarioRevision, type ScenarioRun, type ScreenSettings, type Segment, type SecretInfo, type SecretInfoInput,
+  type NavigationEntry, type ScenarioRevision, type ScenarioRun, type ScreenSettings, type Segment, type SecretInfo, type SecretInfoInput,
   type StageRun, type StepRunResult, type Transcript, type TranscriptInput, type VerifyTarget,
 } from './contracts.js';
 import type { PreparedMedia } from './media.js';
 import { migrate } from './schema.js';
+import { cleanUrl, maxNavigationEntries } from './navigation.js';
 import {
   genericSpeaker, type Meeting, type Participant, type ParticipantInput, type ProfileBody, type ProfileRevision,
 } from './people.js';
@@ -201,17 +202,19 @@ export class Store {
     return asset;
   }
   registerAsset(project: string, actor: string, id: string,
-    input: { name: string; path: string; size: number; sha256: string; info: MediaInfo }, mode: Mode, capture: CaptureKind = 'camera', scope: JobScope = 'all') {
+    input: { name: string; path: string; size: number; sha256: string; info: MediaInfo }, mode: Mode, capture: CaptureKind = 'camera', scope: JobScope = 'all',
+    navigation?: NavigationEntry[]) {
     return this.write(() => {
       this.access(project, actor, 'editor');
-      this.exec('INSERT INTO assets(id,project_id,name,path,size,sha256,info,capture,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
-        id, project, input.name, input.path, input.size, input.sha256, encode(input.info), capture, now());
+      const screen = capture === 'screen' && navigation?.length ? encode({ roi: null, navigation: cleanNavigation(navigation) }) : encode({ roi: null });
+      this.exec('INSERT INTO assets(id,project_id,name,path,size,sha256,info,capture,screen,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        id, project, input.name, input.path, input.size, input.sha256, encode(input.info), capture, screen, now());
       this.exec('UPDATE projects SET updated_at=? WHERE id=?', now(), project);
       this.audit(project, actor, 'asset.import', id);
       return { asset: this.asset(id), job: this.enqueue(id, mode, scope, null) };
     });
   }
-  /** 画面録画の種別と共有範囲を保存する。 */
+  /** 画面録画の種別と共有範囲、URLの記録を保存する。navigationを省くと保存済みの記録を残す。 */
   setScreen(assetId: string, actor: string, capture: CaptureKind, settings: ScreenSettings): Asset {
     return this.write(() => {
       const asset = this.assetFor(assetId, actor, 'editor');
@@ -223,7 +226,8 @@ export class Store {
         const height = rotated ? asset.info.video.width : asset.info.video.height;
         if (roi.x + roi.width > width || roi.y + roi.height > height) throw new Problem(422, '共有範囲が映像の範囲を超えています。');
       }
-      this.exec('UPDATE assets SET capture=?,screen=? WHERE id=?', capture, encode({ roi }), assetId);
+      const navigation = settings.navigation ? cleanNavigation(settings.navigation) : asset.screen.navigation ?? [];
+      this.exec('UPDATE assets SET capture=?,screen=? WHERE id=?', capture, encode({ roi, ...(navigation.length ? { navigation } : {}) }), assetId);
       this.audit(asset.projectId, actor, 'asset.screen', assetId);
       return this.asset(assetId);
     });
@@ -1766,4 +1770,15 @@ function termsInText(text: string) {
   return (text.normalize('NFKC').match(/[A-Z][A-Z0-9._-]{2,24}/gu) || [])
     .map((term) => term.replace(/[._-]+$/u, ''))
     .filter((term) => /[0-9]/u.test(term));
+}
+
+/** URLの記録を時刻順に並べ、保存できないURLを除き、同じURLの連続をまとめる。 */
+function cleanNavigation(entries: readonly NavigationEntry[]): NavigationEntry[] {
+  const result: NavigationEntry[] = [];
+  for (const entry of [...entries].sort((a, b) => a.atUs - b.atUs)) {
+    const url = cleanUrl(entry.url);
+    if (!url) throw new Problem(422, 'URLの記録に使えないURLがあります（http(s)のみ。利用者名・パスワードを含むURLは使えません）。');
+    if (result.at(-1)?.url !== url) result.push({ atUs: entry.atUs, url });
+  }
+  return result.slice(0, maxNavigationEntries);
 }

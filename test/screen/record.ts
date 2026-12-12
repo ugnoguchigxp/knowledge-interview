@@ -262,7 +262,20 @@ export async function recordDemo(input: RecordInput): Promise<RecordResult> {
   const rawDir = join(input.dir, 'raw');
   await rm(rawDir, { recursive: true, force: true });
   await mkdir(rawDir, { recursive: true });
-  const { raw, truth, durationUs, snapshots } = await perform(input, rawDir, variant.cursor !== false);
+  const performed = await perform(input, rawDir, variant.cursor !== false);
+  const { raw, snapshots } = performed;
+  let { truth, durationUs } = performed;
+  // 映像は最初のフレームから始まる。白紙のページでは描画が起きず、録画の開始が newPage より遅れることがある。
+  // 実時間と映像の長さの差を遅れとみなし、正解の時刻を映像の時刻に合わせる。
+  const probe = await run(input.config.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', raw]);
+  const videoUs = Number(probe.stdout.toString().trim()) * 1_000_000;
+  const lateUs = Number.isFinite(videoUs) ? durationUs - videoUs : 0;
+  if (lateUs > 300_000) {
+    const shift = (us: number) => Math.max(0, Math.round(us - lateUs));
+    truth = truth.map((item) => ({ ...item, startUs: shift(item.startUs), endUs: shift(item.endUs) }));
+    for (const snapshot of snapshots) snapshot.timeUs = shift(snapshot.timeUs);
+    durationUs = shift(durationUs);
+  }
   const voices = await synthesize(input, input.dir, truth);
 
   const framed = variant.frame === true;

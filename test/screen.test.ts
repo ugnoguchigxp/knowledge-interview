@@ -136,3 +136,69 @@ test('segmentScreen: focus change merges with typing inside it, and a settle cha
   assert.deepEqual(transitions[0].clickAt, { x: 202, y: 112 });
   assert.deepEqual(transitions[1].clickAt, { x: 502, y: 302 });
 });
+
+test('segmentScreen: a playing video does not hold the screen unstable, and a hover before the click keeps the click position', () => {
+  // 検索結果の広告動画が再生され続ける中で、ボタンにホバーしてから押し、画面が切り替わる
+  const video = { x: 64, y: 96, width: 384, height: 224 };
+  const part = (k: number) => k % 2 ? video : { x: 64, y: 96 + 16 * (k % 3), width: 384, height: 48 };
+  const hover = { x: 576, y: 160, width: 96, height: 48 };
+  const cursor = { x: 550, y: 341, width: 12, height: 19 };
+  const frames = at([
+    frame(0), frame(0),
+    ...Array.from({ length: 12 }, (_, k) => frame(0, [part(k)])),
+    frame(0, [part(12), hover]),
+    frame(0, [part(13), hover], { cursor }),
+    frame(0, [{ x: 0, y: 0, width: 960, height: 540 }]),
+    ...Array.from({ length: 10 }, (_, k) => frame(0, [{ x: 0, y: 48, width: 672, height: k % 2 ? 384 : 192 }])),
+  ]);
+  const { transitions } = segmentScreen(frames);
+  // 再生が始まった最初の1秒だけは変化として残る（同じ場所の直前の操作を吸収しないため）。その後は安定とみなす
+  assert.equal(transitions.length, 2, JSON.stringify(transitions.map((x) => [x.startUs, x.endUs])));
+  assert.equal(transitions[0].clickAt, null);
+  assert.ok(transitions[0].endUs <= 6 * 250_000);
+  const click = transitions[1]!;
+  assert.deepEqual(click.clickAt, { x: 552, y: 343 });
+  // ホバーで始まり、切り替わった先の動画の再生は終わりに含まれない
+  assert.equal(click.startUs, 14 * 250_000);
+  assert.equal(click.endUs, 16 * 250_000);
+});
+
+test('segmentScreen: a blinking marker with irregular intervals is not typing, and the cursor is not taken from it', () => {
+  const dot = { x: 720, y: 80, width: 16, height: 16 };
+  const signature = [200, 120, 120, 200, 120, 60, 60, 120, 120, 60, 60, 120, 200, 120, 120, 200];
+  const blink = (extra: Partial<ScreenFrame> = {}) => frame(0, [dot], { signatures: [signature], ...extra });
+  const frames = at([
+    frame(0), blink(), blink(), frame(0), frame(0), blink(), frame(0), frame(0), frame(0), frame(0), frame(0), frame(0),
+    blink(), frame(0), frame(0), frame(0), frame(0), frame(0), frame(0), frame(0),
+    frame(0, none, { cursor: { x: 714, y: 86, width: 12, height: 19 } }), blink(), frame(0), frame(0), frame(0), frame(0),
+    frame(0, [{ x: 0, y: 0, width: 960, height: 540 }]), frame(0), frame(0),
+  ]);
+  const { transitions } = segmentScreen(frames);
+  assert.equal(transitions.length, 1, JSON.stringify(transitions.map((x) => [x.startUs, x.typing, x.clickAt])));
+  assert.equal(transitions[0].typing, false);
+  assert.equal(transitions[0].clickAt, null);
+});
+
+test('segmentScreen: small changes while the cursor moves away are not typing', () => {
+  const frames = at([
+    frame(0), frame(0), frame(0),
+    frame(0, [{ x: 528, y: 16, width: 48, height: 64 }]),
+    frame(0, [{ x: 528, y: 64, width: 16, height: 16 }], { cursor: { x: 298, y: 287, width: 12, height: 19 } }),
+    frame(0), frame(0), frame(0),
+  ]);
+  const { transitions } = segmentScreen(frames);
+  assert.equal(transitions.length, 1);
+  assert.equal(transitions[0].typing, false);
+});
+
+test('segmentScreen: pressing the same toggle several times is not mistaken for a blinking marker', () => {
+  const toggle = { x: 400, y: 200, width: 16, height: 16 };
+  const on = [60, 60, 60, 60, 60, 200, 200, 60, 60, 200, 200, 60, 60, 60, 60, 60];
+  const press = (extra: Partial<ScreenFrame> = {}) => frame(0, [toggle], { signatures: [on], ...extra });
+  const frames = at([
+    frame(0), frame(0, none, { cursor: { x: 300, y: 150, width: 12, height: 19 } }), frame(0, none, { cursor: { x: 398, y: 198, width: 12, height: 19 } }),
+    frame(0), press(), frame(0), frame(0), press(), frame(0), frame(0), press(), frame(0), frame(0), press(), frame(0), frame(0),
+  ]);
+  const { transitions } = segmentScreen(frames);
+  assert.ok(transitions.length >= 1, 'the presses stay as changes');
+});

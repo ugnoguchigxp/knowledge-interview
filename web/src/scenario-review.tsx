@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useId, useMemo, useState } from 'react';
 import { expectationKinds, paramNamePattern, stepActions, stepSources } from '../../src/contracts.js';
+import { formatNavigationLog, parseNavigationLog } from '../../src/navigation.js';
 import type { Evidence, Job, Mode, Segment, TextValue } from '../../src/contracts.js';
 import { generateSpec, lintScenario } from '../../src/codegen.js';
 import {
@@ -311,16 +312,23 @@ function ScreenPanel({ detail, run, refresh, capabilities }: {
   const { asset } = detail;
   const savedCapture: CaptureKind = asset.capture ?? 'camera';
   const savedRoi = asset.screen?.roi ?? null;
+  const savedNavigation = formatNavigationLog(asset.screen?.navigation ?? []);
   const video = asset.info.video;
   const [capture, setCapture] = useState<CaptureKind>(savedCapture);
   const [whole, setWhole] = useState(!savedRoi);
   const [box, setBox] = useState({ x: '0', y: '0', width: String(video?.width ?? ''), height: String(video?.height ?? '') });
+  const [navigationText, setNavigationText] = useState(savedNavigation);
+  const navigation = parseNavigationLog(navigationText);
+  // 記録を変えていなければ送らない（保存済みの記録をそのまま残す）。カメラ録画では記録を使わない
+  const navigationChanged = capture === 'screen' && navigationText !== savedNavigation;
+  const navigationInvalid = navigationChanged && navigation.problems.length > 0;
   const [mode, setMode] = useState<Mode>(detail.jobs[0]?.mode ?? 'Fast');
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const signature = savedCapture + JSON.stringify(savedRoi);
+  const signature = savedCapture + JSON.stringify(savedRoi) + savedNavigation;
   useEffect(() => {
     setCapture(savedCapture);
+    setNavigationText(savedNavigation);
     setWhole(!savedRoi);
     if (savedRoi) setBox({ x: String(savedRoi.x), y: String(savedRoi.y), width: String(savedRoi.width), height: String(savedRoi.height) });
     setDirty(false);
@@ -339,11 +347,11 @@ function ScreenPanel({ detail, run, refresh, capabilities }: {
       <span className="badge">{captureLabel[savedCapture]}</span></div>
     <form className="stack" onSubmit={(event) => {
       event.preventDefault();
-      if (busy || !boxValid) return;
+      if (busy || !boxValid || navigationInvalid) return;
       setBusy(true);
       void run(async () => {
         await send(assetUrl(asset.id) + '/screen', 'PUT', {
-          capture, settings: { roi: whole || capture !== 'screen' ? null : numbers },
+          capture, settings: { roi: whole || capture !== 'screen' ? null : numbers, ...(navigationChanged ? { navigation: navigation.entries } : {}) },
         });
         setDirty(false);
         refresh();
@@ -360,6 +368,26 @@ function ScreenPanel({ detail, run, refresh, capabilities }: {
         </div>
         {video && <small>録画の大きさ: {video.width} × {video.height}</small>}
       </fieldset>
+      <fieldset className="navigation" disabled={capture !== 'screen'}>
+        <legend>URLの記録</legend>
+        <p className="muted">録画にはURLが写らないため、開くURLと接続先はここから取ります。1行に「録画の時刻 URL」を書きます。
+          Teamsなどの録画では、最初に開いたURLを1行書くだけで足ります。Playwrightで録画した場合は、遷移の記録（JSON）を読み込めます。
+          時刻はおおよそで構いませんが、大きくずれると、URLの確認が前後の手順に付きます。?以降と#以降、パスの中のトークンらしい部分は保存しません。</p>
+        <label>記録<textarea rows={3} value={navigationText} placeholder={'0:00 https://app.example.com/login\n0:12 https://app.example.com/orders'}
+          onChange={(event) => { setNavigationText(event.target.value); setDirty(true); }} /></label>
+        <label>ファイルから読み込む<input type="file" accept=".json,.txt,application/json,text/plain" onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (!file || file.size > 1_000_000) return;
+          void file.text().then((text) => {
+            const parsed = parseNavigationLog(text);
+            setNavigationText(parsed.problems.length ? text : formatNavigationLog(parsed.entries));
+            setDirty(true);
+          });
+        }} /></label>
+        {navigationInvalid && <ul className="error-text" role="alert">{navigation.problems.slice(0, 5).map((problem) => <li key={problem}>{problem}</li>)}</ul>}
+        {capture === 'screen' && !navigation.entries.length && <small>URLの記録がないと、解析後に最初に開くURLを手で指定する必要があります。</small>}
+      </fieldset>
       <div className="tools">
         <button type="button" disabled={busy || capture !== 'screen'} onClick={() => {
           setBusy(true);
@@ -373,7 +401,7 @@ function ScreenPanel({ detail, run, refresh, capabilities }: {
             setDirty(true);
           }, '共有範囲を推定しました。確認して保存してください。').finally(() => setBusy(false));
         }}>共有範囲を推定</button>
-        <button className="primary" disabled={busy || !dirty || !boxValid}>設定を保存</button>
+        <button className="primary" disabled={busy || !dirty || !boxValid || navigationInvalid}>設定を保存</button>
         {dirty && <span role="status" className="muted">未保存</span>}
       </div>
     </form>

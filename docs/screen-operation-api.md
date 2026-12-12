@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 取り込み | `POST /api/projects/:project/assets?consent=yes&mode=Fast&capture=screen`。`capture` は `camera`（既定）か `screen` | editor |
 | 素材の詳細 | `GET /api/assets/:asset` の応答の `asset` に `capture: CaptureKind` と `screen: ScreenSettings` を追加 | viewer |
-| 画面録画の設定 | `PUT /api/assets/:asset/screen`。`{ capture: CaptureKind, settings: ScreenSettings }` を受け取り、更新した `asset` を返す | editor |
+| 画面録画の設定 | `PUT /api/assets/:asset/screen`。`{ capture: CaptureKind, settings: ScreenSettings }` を受け取り、更新した `asset` を返す。`settings.navigation`（URLの記録。`{ atUs, url }` の配列、500件まで）を省くと保存済みの記録を残し、`[]` で消す。URLは接続先とパスだけを保存する | editor |
 | 共有範囲の推定 | `POST /api/assets/:asset/screen/detect`。`{ roi }` を返す（保存はしない） | editor |
 | 画面解析 | `POST /api/assets/:asset/jobs` に `{ mode, scope: 'screen' }`。`capture: 'screen'` の素材では `scope: 'all'` でも、映像の根拠候補（visual）の代わりに画面解析（screen）を行う | editor |
 

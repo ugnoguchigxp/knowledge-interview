@@ -3,7 +3,7 @@
  * LLMには候補IDから選ばせるだけで、ブラウザ操作の道具は渡さない。
  * 担当: coder D
  */
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type FrameLocator, type Locator, type Page } from 'playwright';
 import { Problem, providerEndpoint, type Config } from './config.js';
@@ -65,12 +65,31 @@ export type VerifyOutput = {
   questions: string[];
 };
 
+/** 操作する要素を今の画面で決められなかったことを表す。録画から推定しただけのステップでは、誤検出の可能性として扱う。 */
+class Unresolved extends Error {}
+
 /** 修正案は作れたが、実行はしなかったことを表す。 */
 class RepairSuggestion extends Error {
   constructor(message: string, readonly repair: { target: Target; reason: string }) { super(message); }
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 録画の証拠画像（PNG）の縦横比（高さ/幅）。読めなければnull。 */
+async function recordedAspect(path: string | undefined): Promise<number | null> {
+  if (!path) return null;
+  try {
+    const handle = await open(path, 'r');
+    try {
+      const header = Buffer.alloc(24);
+      await handle.read(header, 0, 24, 0);
+      if (header.toString('ascii', 12, 16) !== 'IHDR') return null;
+      const width = header.readUInt32BE(16);
+      const height = header.readUInt32BE(20);
+      return width && height ? height / width : null;
+    } finally { await handle.close(); }
+  } catch { return null; }
+}
 
 // ---------------------------------------------------------------- 要素の指定
 
@@ -149,6 +168,9 @@ function similarity(want: string, have: string): number {
   if (!a || !b) return 0;
   if (a === b) return 1;
   if (b.includes(a) || a.includes(b)) return 0.7 + 0.2 * (Math.min(a.length, b.length) / Math.max(a.length, b.length));
+  // 長い名前の一部を、末尾などを読み違えて取ったもの（「…基本操作まで解訪で」）
+  const run = a.length >= 4 ? commonRun(a, b) : 0;
+  if (run >= 0.7 * a.length) return 0.5 + 0.2 * (run / a.length);
   const x = bigrams(a);
   const y = bigrams(b);
   if (!x.length || !y.length) return 0;
@@ -160,6 +182,22 @@ function similarity(want: string, have: string): number {
     if (left > 0) { common++; counts.set(gram, left - 1); }
   }
   return 0.65 * (2 * common) / (x.length + y.length);
+}
+
+/** 最長の共通する連続部分の長さ。 */
+function commonRun(a: string, b: string): number {
+  const x = [...a];
+  const y = [...b];
+  let best = 0;
+  let previous = new Uint16Array(y.length + 1);
+  for (let i = 1; i <= x.length; i++) {
+    const row = new Uint16Array(y.length + 1);
+    for (let j = 1; j <= y.length; j++) {
+      if (x[i - 1] === y[j - 1]) { row[j] = previous[j - 1]! + 1; if (row[j]! > best) best = row[j]!; }
+    }
+    previous = row;
+  }
+  return best;
 }
 
 type AriaNode = { role?: unknown; name?: unknown; ref?: unknown; text?: unknown; children?: unknown };
@@ -263,6 +301,8 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
 
   const pending = new Set<string>();
   const blocked: string[] = [];
+  /** 遮断した埋め込み（iframe）の接続先。ステップの注記に残す */
+  const framesBlocked = new Set<string>();
   const masks: Locator[] = [];
   let typing = false;
   let humanActed = false;
@@ -270,7 +310,9 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
   const onEvent = (event: RuntimeEvent) => {
     if (event.type === 'human-wait') pending.add(event.id);
     else if (event.type === 'human-done') { pending.delete(event.id); if (!event.skipped) humanActed = true; }
-    else if (event.type === 'origin-blocked') blocked.push(event.origin);
+    else if (event.type === 'origin-blocked') {
+      if (event.topLevel) blocked.push(event.origin); else framesBlocked.add(event.origin);
+    }
   };
   configureRuntime({
     project: null, origins: input.allowedOrigins, secrets: input.secretPolicies, parameters: input.parameters,
@@ -333,7 +375,30 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
     };
     const squash = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
 
-    const check = async (expectation: Expectation, waitMs: number) => {
+    /**
+     * 録画の文字（OCR）から作った「文言が表示される」期待が満たされないとき、画面の文言から似たものを探す。
+     * 見つかれば読み替えた旨を返す（読み取り誤りの可能性。採否は人が決める）。
+     */
+    const nearText = async (want: string): Promise<string | null> => {
+      const lines = [...new Set((await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')).split('\n')
+        .map((line) => line.trim()).filter((line) => line && line.length <= 200))];
+      // 先頭や末尾の数文字を読み違えたもの（「血います（…）」と「…が参加しています（…）」）は、共通部分の長さで拾う
+      const wanted = normalize(want);
+      const score = (line: string) => Math.max(similarity(want, line), wanted.length >= 4 && commonRun(wanted, normalize(line)) >= 0.7 * wanted.length ? 0.6 : 0);
+      const best = lines.map((line) => ({ line, score: score(line) })).sort((a, b) => b.score - a.score)[0];
+      if (!best || best.score < 0.45) return null;
+      // 数字は読み替えない（「合計 100」を「合計 200」で満たしたことにしない）
+      const digits = (text: string): string[] => [...(text.normalize('NFKC').match(/\d+/g) ?? [])];
+      const have = digits(best.line);
+      if (!digits(want).every((run) => have.includes(run))) return null;
+      return await page.getByText(best.line, { exact: true }).first().isVisible().catch(() => false) ? best.line : null;
+    };
+
+    /**
+     * fuzzy: 文字だけの「表示される」期待が満たされないとき、似た文言への読み替えを試す。
+     * soft: 録画から推定しただけのステップ（推定・未確認）。似た文言もなければ、失敗ではなく見直しを求める。
+     */
+    const check = async (expectation: Expectation, waitMs: number, fuzzy = false, soft = false): Promise<string | undefined> => {
       const need = () => {
         if (!expectation.target) throw new Error('期待の対象が指定されていません。');
         return locatorFor(page, expectation.target);
@@ -344,6 +409,12 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
         case 'hidden': {
           const state = expectation.kind === 'visible' ? 'visible' : 'hidden';
           try { await need().waitFor({ state, timeout: waitMs }); } catch {
+            const t = expectation.target;
+            if (fuzzy && state === 'visible' && t?.text && !t.role && !t.label && !t.placeholder && !t.testId && !t.within && !t.frame) {
+              const seen = await nearText(t.text);
+              if (seen) return '期待の文言「' + redactor.text(t.text) + '」を画面の「' + redactor.text(seen) + '」に読み替えました（録画の文字の読み取り誤りの可能性があります）。';
+              if (soft) return '推定した期待の文言「' + redactor.text(t.text) + '」は画面の文字にありません（画像の中の文字や、時間で変わる内容の可能性があります）。期待を見直してください。';
+            }
             throw new Error('期待を満たしません: 「' + label + '」が' + (state === 'visible' ? '表示される' : '表示されない') + 'こと');
           }
           return;
@@ -364,7 +435,59 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       }
     };
 
+    /**
+     * 録画の位置しか分からない対象（文字のないアイコンのボタンなど）を、今の画面でその位置にある操作できる要素から決める。
+     * 縦の位置は録画の縦横比で合わせる。1件に決まった role と名前を修正案にする。
+     */
+    const atPoint = async (step: Step, base: Target) => {
+      const [x, y, w, h] = base.box!;
+      const viewport = page.viewportSize() ?? { width: 1280, height: 800 };
+      const aspect = await recordedAspect(input.recording[step.id]?.before) ?? 9 / 16;
+      const point = { x: (x + w / 2) * viewport.width, y: (y + h / 2) * Math.min(viewport.height, viewport.width * aspect) };
+      const marker = 'data-ki-point';
+      const found = await page.evaluate(({ x, y, marker }) => {
+        const hit = document.elementFromPoint(x, y)?.closest('a[href],button,input,select,textarea,summary,[role=button],[role=link],'
+          + '[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=combobox],[role=searchbox],[role=textbox],[role=option],[role=switch]');
+        if (!hit) return false;
+        hit.setAttribute(marker, '');
+        return true;
+      }, { ...point, marker });
+      if (!found) return null;
+      const marked = page.locator('[' + marker + ']');
+      try {
+        const aria = (await marked.first().ariaSnapshot({ timeout: 2000 })).split('\n')[0] ?? '';
+        const parsed = /^- ([a-z]+)(?: "((?:[^"\\]|\\.)*)")?/.exec(aria);
+        if (!parsed?.[2]) return null;
+        const target: Target = { role: parsed[1]!, name: parsed[2].replace(/\\(.)/g, '$1'), exact: true };
+        if (await locatorFor(page, target).count() !== 1) return null;
+        return target;
+      } finally {
+        await page.evaluate((marker) => document.querySelectorAll('[' + marker + ']').forEach((el) => el.removeAttribute(marker)), marker).catch(() => undefined);
+      }
+    };
+
+    /** 秘密の値を入れるステップ。位置や似た名前で別の欄を選ぶと、値を別の欄（と画面写真）に出しかねないので、自動の解決をしない */
+    const secretFill = (step: Step) => step.action === 'fill' && (step.value?.kind === 'secret'
+      || step.value?.kind === 'param' && body.parameters.find((p) => p.name === (step.value as { name: string }).name)?.kind === 'sensitive');
+
+    const byPoint = async (step: Step, base: Target, prefix = '') => {
+      if (secretFill(step)) return null;
+      const target = await atPoint(step, base);
+      if (!target) return null;
+      const reason = prefix + '録画の位置にある要素（' + target.role + ' ' + redactor.text(target.name ?? '') + '）を使いました。';
+      if (step.destructive || destructivePattern.test(target.name ?? '')) {
+        throw new RepairSuggestion('録画の位置にある要素「' + redactor.text(target.name ?? '') + '」は取り消せない操作の可能性があるため、修正案として残し、実行しませんでした。',
+          { target, reason: reason + '実行は未確認です。' });
+      }
+      return { locator: locatorFor(page, target), used: target as Target, repair: { target, reason } as { target: Target; reason: string } | null };
+    };
+
     const locate = async (step: Step, base: Target, notes: string[]) => {
+      if (!(base.role || base.label || base.placeholder || base.text || base.testId) && base.box) {
+        const found = await byPoint(step, base);
+        if (!found) throw new Unresolved('録画の位置に操作できる要素が見つかりません。');
+        return found;
+      }
       let first = locatorFor(page, base);
       let count = await first.count();
       const until = Date.now() + (input.resolveWaitMs ?? 3000);
@@ -377,6 +500,40 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
             target: alternative, reason: '指定に一致する要素が' + count + '件だったため、代替の指定で1件に決まりました。',
           } };
         }
+      }
+      // 名前で見つからない（OCRの読み違い）とき、名前がよく似た要素が1つに決まれば使う。
+      // 同じ名前の候補が並ぶときは、すべて同じURLへのリンク（動画の題名とサムネイル等）の場合だけ先頭を使う。行ごとの同名ボタンは選ばない
+      const word = base.name ?? base.label ?? base.text ?? base.placeholder;
+      if (count === 0 && word && normalize(word).length >= 4 && !secretFill(step)) {
+        const snapshot = sanitizeAriaJson(await page.ariaSnapshotJSON({ mode: 'ai' }).catch(() => null));
+        const ranked = snapshot ? targetCandidates(redactor.json(snapshot), base) : [];
+        const top = ranked[0];
+        const same = ranked.filter((candidate) => candidate.name === top?.name && candidate.role === top?.role);
+        const rival = ranked.find((candidate) => candidate.name !== top?.name || candidate.role !== top?.role);
+        // 名前の大部分が一致するものに限る（「Q Wikipedia内を検索」から「検索」ボタンを選ばない）
+        const covers = top ? commonRun(normalize(word), normalize(top.name)) >= 0.7 * normalize(word).length : false;
+        const hrefs = same.length > 1 && top?.role === 'link'
+          ? new Set(await Promise.all(same.map((candidate) => page.locator('aria-ref=' + candidate.ref).getAttribute('href', { timeout: 1000 }).catch(() => null))))
+          : null;
+        const equivalent = same.length === 1 || !!hrefs && hrefs.size === 1 && !hrefs.has(null);
+        if (top && covers && equivalent && top.score >= 0.55 && (!rival || rival.score <= top.score - 0.1)) {
+          const chosen = page.locator('aria-ref=' + top.ref);
+          if (await chosen.count() === 1) {
+            const target: Target = { role: top.role, ...(top.name ? { name: top.name } : {}), exact: true };
+            const reason = '指定に一致する要素が' + count + '件だったため、名前の似た要素（' + top.role + ' ' + redactor.text(top.name) + '）を使いました。'
+              + (same.length > 1 ? '同じリンク先の要素が' + same.length + '件あり、先頭を使いました（コードでは .first() が必要です）。' : '');
+            if (step.destructive || destructivePattern.test(top.name)) {
+              throw new RepairSuggestion('名前の似た要素「' + redactor.text(top.name) + '」は取り消せない操作の可能性があるため、修正案として残し、実行しませんでした。',
+                { target, reason: reason + '実行は未確認です。' });
+            }
+            return { locator: chosen, used: target, repair: { target, reason } };
+          }
+        }
+      }
+      // 録画の位置が分かれば、名前の読み違い（OCR）があっても今の画面のその位置の要素で決められる
+      if (base.box) {
+        const found = await byPoint(step, base, '指定に一致する要素が' + count + '件だったため、');
+        if (found) return found;
       }
       if (input.choose) {
         try {
@@ -408,7 +565,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
           notes.push('修正候補の選択に失敗しました: ' + redactor.message(error, 200));
         }
       }
-      throw new Error('要素を特定できません（一致' + count + '件）: ' + describeTarget(base));
+      throw new Unresolved('要素を特定できません（一致' + count + '件）: ' + describeTarget(base));
     };
 
     const fillWith = async (locator: Locator, value: StepValue | undefined) => {
@@ -460,6 +617,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       const confirm = () => confirmDestructive(page, step.intent || step.action);
       switch (step.action) {
         case 'navigate': {
+          if (!step.url) throw new Error('開くURL（遷移先）が指定されていません。録画にはURLが写らないため、画面録画の設定の「URLの記録」に最初に開いたURLを入れて解析し直すか、この手順の遷移先を指定してください。');
           const destination = absolute(textOf(step.url));
           if (step.destructive) await confirm();
           await page.goto(destination);
@@ -473,7 +631,17 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
           break;
         }
         case 'fill': {
-          const locator = await target();
+          let locator = await target();
+          // 代替の指定が入力欄でない要素（ラベルの文字そのもの等）に決まったときは、録画の位置の入力欄を使う
+          if (base?.box && !(await locator.evaluate((el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+            || el instanceof HTMLSelectElement || (el as HTMLElement).isContentEditable || ['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(el.getAttribute('role') ?? ''),
+          ).catch(() => true))) {
+            const found = await byPoint(step, base, '指定した要素が入力欄ではなかったため、');
+            const editable = found && await found.locator.evaluate((el) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+              || (el as HTMLElement).isContentEditable || ['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(el.getAttribute('role') ?? '')).catch(() => false);
+            if (!found || !editable) throw new Unresolved('入力欄を特定できません: ' + describeTarget(base));
+            locator = found.locator; used = found.used; repair = found.repair;
+          }
           if (step.destructive) await confirm();
           await fillWith(locator, step.value);
           break;
@@ -534,6 +702,8 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       const started = Date.now();
       const notes: string[] = [];
       const blockedBefore = blocked.length;
+      framesBlocked.clear();
+      let expectationReread = false;
       humanActed = false;
       let state: StepRunResult['state'] = 'passed';
       let used: Target | null = null;
@@ -556,18 +726,35 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
           if (beforeMatch !== null && beforeMatch < lowMatch) notes.push('録画と画面の状態が異なります（照合 ' + beforeMatch + '）。');
           ({ used, repair } = await act(step, notes));
           if (blocked.length > blockedBefore) throw new Error('許可されていない接続先への遷移を中止しました: ' + blocked.at(-1));
-          for (const expectation of step.expect) await check(expectation, timeout);
+          for (const expectation of step.expect) {
+            const inferred = step.source === '推定' || step.source === '未確認';
+            const reread = await check(expectation, timeout, inferred, inferred);
+            if (reread) { notes.push(reread); expectationReread = true; }
+          }
           if (blocked.length > blockedBefore) throw new Error('許可されていない接続先への遷移を中止しました: ' + blocked.at(-1));
+          if (framesBlocked.size) {
+            notes.push('埋め込み（iframe）の許可されていない接続先への遷移を遮断しました: ' + [...framesBlocked].slice(0, 5).join(', '));
+            framesBlocked.clear();
+          }
           if (repair) { state = 'repair'; notes.unshift(repair.reason); }
+          else if (expectationReread) state = 'repair';
           else if (humanActed) state = 'human';
         }
       } catch (error) {
         signal.throwIfAborted();
-        state = 'failed';
-        stopped = true;
-        if (error instanceof RepairSuggestion) repair = error.repair;
-        notes.push(blocked.length > blockedBefore
-          ? '許可されていない接続先への遷移を中止しました: ' + blocked.at(-1) : redactor.message(error));
+        if (error instanceof Unresolved && (step.source === '推定' || step.source === '未確認') && blocked.length === blockedBefore) {
+          // 録画から推定しただけのステップは誤検出の可能性がある。実行せずに続け、人に確認を求める
+          state = 'repair';
+          used = null;
+          repair = null;
+          notes.push(redactor.message(error) + ' 録画からの推定が誤っている可能性があるため、実行せずに続けました。不要なら削除してください。');
+        } else {
+          state = 'failed';
+          stopped = true;
+          if (error instanceof RepairSuggestion) repair = error.repair;
+          notes.push(blocked.length > blockedBefore
+            ? '許可されていない接続先への遷移を中止しました: ' + blocked.at(-1) : redactor.message(error));
+        }
       }
       if (state !== 'skipped' && (await shot(join(input.outputDir, file)))) {
         screenshot = file;

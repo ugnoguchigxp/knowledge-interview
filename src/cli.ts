@@ -14,6 +14,7 @@ import { enqueueVerify, processClaim } from './pipeline.js';
 import { eventsToSteps, recordSession } from './recorder.js';
 import { originOf, Store } from './store.js';
 import { openVault, projectRedactor } from './vault.js';
+import { parseNavigationLog } from './navigation.js';
 import { corpusRows, dialogueRows, jsonl, learningKinds, profileRows, speakerSummary, type LearningKind } from './people.js';
 import { maxTranscriptBytes, parseTranscriptFile, transcriptExtensions } from './transcript-import.js';
 import { presentationCli } from './presentation/cli.js';
@@ -59,6 +60,7 @@ const { positionals, values } = parseArgs({
     capture: { type: 'string', default: 'camera' }, kind: { type: 'string' }, origin: { type: 'string', multiple: true },
     'password-only': { type: 'boolean' }, param: { type: 'string', multiple: true }, revision: { type: 'string' },
     headed: { type: 'boolean' }, 'allow-destructive': { type: 'boolean' },
+    navigation: { type: 'string' }, 'start-url': { type: 'string' },
   },
 });
 const config = configuration();
@@ -117,6 +119,13 @@ try {
       store.access(project, actor, 'editor');
       const capture = values.capture as CaptureKind;
       if (!captureKinds.includes(capture)) throw new Problem(400, '--capture は camera か screen です。');
+      // 録画にはURLが写らないため、URLの記録（--navigation）か最初に開いたURL（--start-url）を別に受け取る
+      if ((values.navigation || values['start-url']) && capture !== 'screen') throw new Problem(400, '--navigation と --start-url は --capture screen と一緒に指定してください。');
+      if (values.navigation && values['start-url']) throw new Problem(400, '--navigation と --start-url はどちらか一方を指定してください。');
+      const log = values.navigation ? await readFile(values.navigation, 'utf8')
+        : values['start-url'] ? '0:00 ' + values['start-url'] : '';
+      const parsed = parseNavigationLog(log);
+      if (parsed.problems.length) throw new Problem(400, 'URLの記録を読めません: ' + parsed.problems.slice(0, 5).join(' '));
       const id = randomUUID();
       if ((transcriptExtensions as readonly string[]).includes(extname(file).toLowerCase())) {
         const bytes = await transcriptBytes(file);
@@ -136,7 +145,7 @@ try {
       }
       try {
         const input = await ingest(config, id, basename(file), createReadStream(file));
-        const result = store.registerAsset(project, actor, id, input, mode, capture);
+        const result = store.registerAsset(project, actor, id, input, mode, capture, 'all', parsed.entries);
         write({ assetId: result.asset.id, job: result.job });
       } catch (error) {
         await rm(assetDir(config, id), { recursive: true, force: true });
@@ -341,7 +350,7 @@ try {
       process.stdout.write('pnpm ki new <name>\npnpm ki projects | assets <project>\npnpm ki import <project> <file> --consent\n'
         + 'pnpm ki work | analyze <asset> --scope <all|audio|visual|knowledge|alignment>\n'
         + 'pnpm ki status|retry|cancel <job>\npnpm ki export <asset> <format> <file> --audience review\npnpm ki search <query>\n'
-        + 'pnpm ki import <project> <file> --consent --capture screen | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
+        + 'pnpm ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
         + 'pnpm ki secret set <project> <NAME> [--kind secret|sensitive] [--origin URL]... [--password-only] (値は標準入力) | secret list <project>\n'
         + 'pnpm ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
         + 'pnpm ki record <project> <URL>\n'
