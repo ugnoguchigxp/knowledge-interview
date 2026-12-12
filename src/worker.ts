@@ -5,7 +5,7 @@ import { assetDir } from './media.js';
 import { processClaim } from './pipeline.js';
 import { Store } from './store.js';
 import { openVault } from './vault.js';
-import { processRender, renderDir } from './presentation/job.js';
+import { processRender, removeSettledRenderDir, removingPrefix, renderDir } from './presentation/job.js';
 import { assetCacheDir, ttsCacheDir, ttsCacheMaxAgeMs } from './presentation/assets.js';
 import { join } from 'node:path';
 
@@ -48,8 +48,14 @@ try {
         } catch { process.stderr.write('解説動画の成果物の削除を再試行します。\n'); }
       }
       // 失敗・キャンセルで確定した描画の成果物と作業ファイル（プロセスの停止で残ったものを含む）を消す。
+      // retry/claim と競合しないよう、確定の確認と退避を1つの書き込みトランザクションで行う（removeSettledRenderDir）。
       for (const id of store.settledRenderIds()) {
-        await rm(renderDir(config, id), { recursive: true, force: true }).catch(() => undefined);
+        await removeSettledRenderDir(store, config, id).catch(() => process.stderr.write('描画の作業ファイルの削除を再試行します。\n'));
+      }
+      // 退避した後、削除の途中でプロセスが止まったものを消す。
+      const renders = join(config.dataDir, 'renders');
+      for (const name of await readdir(renders).catch(() => [] as string[])) {
+        if (name.startsWith(removingPrefix)) await rm(join(renders, name), { recursive: true, force: true }).catch(() => undefined);
       }
       await sweepOld(ttsCacheDir(join(config.dataDir, 'render-cache')), ttsCacheMaxAgeMs);
       lastSweep = Date.now();

@@ -130,6 +130,9 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   const sessionLifetimeMs = 12 * 60 * 60_000;
   const digest = (value: string) => createHash('sha256').update(value).digest();
   const digests = Array.from(config.tokens, ([token, name]) => ({ hash: digest(token), name }));
+  /** 現在の設定でアクセス鍵を持つ利用者。鍵を外した利用者の既存セッションは受け付けない。 */
+  const configuredActors = new Set(config.tokens.values());
+  if (configuredActors.size) store.pruneSessionsExcept(Array.from(configuredActors));
   /** 設定済みの全アクセス鍵とSHA-256の定数時間比較をする。どれに一致したかで所要時間が変わらないよう、全件を走査する。 */
   function actorOfToken(candidate: string | undefined): string | null {
     if (!candidate) return null;
@@ -148,8 +151,12 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const direct = actorOfToken(req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]);
     if (direct) return direct;
     const token = tokenOf(req);
-    const session = token ? store.sessionActor(sessionId(token), Date.now()) : null;
-    if (session) return session;
+    if (token) {
+      const id = sessionId(token);
+      const session = store.sessionActor(id, Date.now());
+      if (session && configuredActors.has(session)) return session;
+      if (session) store.deleteSession(id);
+    }
     throw new Problem(401, 'ログインしてください。');
   }
   function sessionCookie(req: FastifyRequest, value: string, maxAge: number) {

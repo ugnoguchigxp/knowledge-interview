@@ -54,6 +54,8 @@ COPY --from=build /app/package.json package.json
 COPY --from=build /app/dist dist
 COPY --from=build /app/web/dist web/dist
 COPY --from=build /app/models models
+# シナリオZIPの書き出しが同梱する ki-runtime.ts（dist/src/export.js から ../../runtime/ で読む）。
+COPY --from=build /app/runtime runtime
 COPY --from=build /opt/ki/models /opt/ki/models
 
 # Playwright の Chromium と chrome-headless-shell、その共有ライブラリ。

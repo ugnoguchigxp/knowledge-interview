@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createApi } from '../src/api.js';
 import { Store } from '../src/store.js';
@@ -114,4 +115,35 @@ test('expired sessions are rejected', async (t) => {
   try {
     assert.equal((await app.inject({ url: '/api/session', headers: { cookie } })).statusCode, 401);
   } finally { Date.now = realNow; }
+});
+
+test('sessions of actors whose key was removed are rejected and deleted; configured actors keep working', async (t) => {
+  const temp = await temporary();
+  const config = testConfig(temp.path, { KI_ACCESS_TOKENS: keys });
+  const store = new Store(config);
+  const first = createApi(config, store);
+  const apps = [first];
+  t.after(async () => { for (const app of apps) await app.close(); store.close(); await temp.cleanup(); });
+
+  const ownerCookie = cookieOf((await login(first, owner)).headers['set-cookie']);
+  const viewerCookie = cookieOf((await login(first, viewer)).headers['set-cookie']);
+  const ownerId = createHash('sha256').update(ownerCookie.slice('ki_session='.length)).digest('hex');
+  const viewerId = createHash('sha256').update(viewerCookie.slice('ki_session='.length)).digest('hex');
+  assert.equal(store.sessionActor(ownerId, Date.now()), 'owner');
+
+  // owner の鍵を外した設定でAPIを再作成（再起動相当）。起動時に owner のセッション行が消える。
+  const reduced = createApi(testConfig(temp.path, { KI_ACCESS_TOKENS: JSON.stringify({ viewer }) }), store);
+  apps.push(reduced);
+  assert.equal(store.sessionActor(ownerId, Date.now()), null);
+  assert.equal((await reduced.inject({ url: '/api/session', headers: { cookie: ownerCookie } })).statusCode, 401);
+  assert.equal((await reduced.inject({ url: '/api/session', headers: { cookie: viewerCookie } })).json().actor, 'viewer');
+  assert.equal(store.sessionActor(viewerId, Date.now()), 'viewer');
+
+  // 起動後に作られた行でも、リクエスト時に鍵のない利用者なら拒否して消す。
+  store.saveSession('f'.repeat(64), 'owner', Date.now() + 60_000);
+  assert.equal(store.sessionActor('f'.repeat(64), Date.now()), 'owner');
+  const stray = 'stray-cookie-value-0123456789abcdef';
+  store.saveSession(createHash('sha256').update(stray).digest('hex'), 'owner', Date.now() + 60_000);
+  assert.equal((await reduced.inject({ url: '/api/session', headers: { cookie: 'ki_session=' + stray } })).statusCode, 401);
+  assert.equal(store.sessionActor(createHash('sha256').update(stray).digest('hex'), Date.now()), null);
 });

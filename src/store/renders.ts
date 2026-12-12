@@ -49,6 +49,18 @@ export class Renders extends Domain {
   settledRenderIds(): string[] {
     return this.all("SELECT id FROM renders WHERE state IN ('failed','cancelled')").map((row) => String(row.id));
   }
+  /**
+   * 失敗・キャンセルで確定した描画の作業ディレクトリを消す。再実行（retry）や取得（claim）と競合しないよう、
+   * 書き込みトランザクション（BEGIN IMMEDIATE）の中で状態を確認し、同じトランザクションの中で remove（同期処理。ロックを長く持たないよう退避のrenameだけにする）を実行する。
+   * トランザクションの間は他のプロセスが retry/claim の書き込みを開始できず、確定していなければ何も消さない。
+   */
+  removeSettledRender(id: string, remove: () => void): boolean {
+    return this.write(() => {
+      if (!this.one("SELECT 1 FROM renders WHERE id=? AND state IN ('failed','cancelled')", id)) return false;
+      remove();
+      return true;
+    });
+  }
   enqueueRender(presentationId: string, actor: string, input: RenderInput): RenderJob {
     return this.write(() => {
       const item = this.s.presentations.presentationFor(presentationId, actor, input.audience === 'approved' ? 'reviewer' : 'editor');

@@ -1,6 +1,6 @@
 /** 描画ジョブの実行（resolve → media → compose → video → audio → mux → inspect）。担当: integration */
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -33,6 +33,23 @@ const outputNames = { video: 'presentation.mp4', captions: 'captions.vtt', chapt
 export function renderDir(config: Config, renderId: string): string {
   if (!idPattern.test(renderId)) throw new Problem(400, '描画の識別子が不正です。');
   return join(config.dataDir, 'renders', renderId);
+}
+
+/** 削除のために退避した描画ディレクトリの接頭辞（`.ki/renders/` の直下）。 */
+export const removingPrefix = '.removing-';
+
+/**
+ * 失敗・キャンセルで確定したままの描画だけ、成果物と作業ファイルを消す。retry や別のWorkerのclaimと競合しないよう、
+ * 状態の確認とディレクトリの退避（同期のrename）を1つの書き込みトランザクションで行い、実際の削除はロックの外で行う。
+ * 再実行・取得が先に入っていれば何も消さない。
+ */
+export async function removeSettledRenderDir(store: Store, config: Config, renderId: string): Promise<boolean> {
+  const directory = renderDir(config, renderId);
+  if (!existsSync(directory)) return false;
+  const removing = join(config.dataDir, 'renders', removingPrefix + randomUUID());
+  if (!store.removeSettledRender(renderId, () => renameSync(directory, removing))) return false;
+  await rm(removing, { recursive: true, force: true });
+  return true;
 }
 
 /** 描画の成果物のファイル。相対パスがディレクトリの外へ出る場合は404。 */
@@ -244,7 +261,7 @@ export async function processRender(config: Config, store: Store, vault: Vault, 
       signal.throwIfAborted();
       const stats = finishStats({ ...(cached.stats ?? {}), stagesMs: { ...stagesMs }, cached: true,
         maxRssMb: Math.round(process.resourceUsage().maxRSS / 1024), notes: [...(cached.stats?.notes ?? []), 'キャッシュを再利用しました。'] });
-      if (!store.finishRender(job, 'succeeded', { output: cached.output, stats, cacheKey })) await removeIfSettled(store, job.id, directory);
+      if (!store.finishRender(job, 'succeeded', { output: cached.output, stats, cacheKey })) await removeSettledRenderDir(store, config, job.id).catch(() => undefined);
       return;
     }
 
@@ -334,7 +351,7 @@ export async function processRender(config: Config, store: Store, vault: Vault, 
     const videoMs = stagesMs.video || 0;
     const frames = video.frames || composed.frames || timeline.frames;
     const stats = finishStats({ cached: false, frames, effectiveFps: videoMs > 0 ? Math.round(frames / (videoMs / 1000) * 100) / 100 : 0, bytes });
-    if (!store.finishRender(job, 'succeeded', { output, stats, cacheKey })) await removeIfSettled(store, job.id, directory);
+    if (!store.finishRender(job, 'succeeded', { output, stats, cacheKey })) await removeSettledRenderDir(store, config, job.id).catch(() => undefined);
   } catch (error) {
     let owned = false;
     try {
@@ -342,20 +359,12 @@ export async function processRender(config: Config, store: Store, vault: Vault, 
         ? store.finishRender(job, 'cancelled')
         : store.finishRender(job, 'failed', { error: redact(messageOf(error)) });
     } catch { /* データベースを閉じた後など。 */ }
-    // 自分の試行のままなら、成果物ごと消す。失効していれば他の試行の成果物を壊さないよう、自分の作業だけを消す。
-    if (owned) await rm(directory, { recursive: true, force: true });
+    // 自分の試行のまま確定できたら、成果物ごと消す（再実行が先に入っていれば消さない）。失効していれば自分の作業だけを消す。
+    if (owned) await removeSettledRenderDir(store, config, job.id).catch(() => undefined);
   } finally {
     clearInterval(beat);
     await rm(attempt, { recursive: true, force: true });
   }
-}
-
-/** 成功を記録できなかったとき、失敗・キャンセルで確定した描画の成果物だけを消す。 */
-async function removeIfSettled(store: Store, id: string, directory: string) {
-  try {
-    const state = store.render(id).state;
-    if (state === 'failed' || state === 'cancelled') await rm(directory, { recursive: true, force: true });
-  } catch { /* 行が消えていれば、削除待ちの処理が成果物を消す。 */ }
 }
 
 /**

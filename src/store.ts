@@ -284,6 +284,7 @@ export class Store {
   renders(presentationId: string, actor: string, limit = 20): RenderJob[] { return this.r.renders.renders(presentationId, actor, limit); }
   /** 失敗・キャンセルで確定した描画（成果物ディレクトリの掃除に使う）。 */
   settledRenderIds(): string[] { return this.r.renders.settledRenderIds(); }
+  removeSettledRender(id: string, remove: () => void): boolean { return this.r.renders.removeSettledRender(id, remove); }
   enqueueRender(presentationId: string, actor: string, input: RenderInput): RenderJob {
     return this.r.renders.enqueueRender(presentationId, actor, input);
   }
@@ -310,4 +311,5 @@ export class Store {
   sessionActor(id: string, nowMs: number): string | null { return this.r.sessions.sessionActor(id, nowMs); }
   deleteSession(id: string): void { this.r.sessions.deleteSession(id); }
   pruneSessions(nowMs: number): void { this.r.sessions.pruneSessions(nowMs); }
+  pruneSessionsExcept(actors: string[]): void { this.r.sessions.pruneSessionsExcept(actors); }
 }

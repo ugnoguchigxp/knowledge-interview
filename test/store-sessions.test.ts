@@ -41,3 +41,18 @@ test('deleting and pruning sessions removes only the intended rows', async (t) =
   store.pruneSessions(2_000);
   assert.equal(store.sessionActor('s2', 0), null);
 });
+
+test('pruneSessionsExcept keeps only the listed actors', async (t) => {
+  const temp = await temporary();
+  const store = new Store(testConfig(temp.path));
+  t.after(async () => { store.close(); await temp.cleanup(); });
+  store.saveSession('s1', 'alice', 9_000);
+  store.saveSession('s2', 'bob', 9_000);
+  store.saveSession('s3', 'carol', 9_000);
+  store.pruneSessionsExcept(['alice', 'carol']);
+  assert.equal(store.sessionActor('s1', 0), 'alice');
+  assert.equal(store.sessionActor('s2', 0), null);
+  assert.equal(store.sessionActor('s3', 0), 'carol');
+  store.pruneSessionsExcept([]);
+  assert.equal(store.sessionActor('s1', 0), null);
+});

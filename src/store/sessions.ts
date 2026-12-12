@@ -22,4 +22,13 @@ export class Sessions extends Domain {
   pruneSessions(nowMs: number): void {
     this.exec('DELETE FROM sessions WHERE expires_at<=?', nowMs);
   }
+  /** 指定した利用者以外のセッションを消す（アクセス鍵を外した利用者のセッションを再起動で失効させる）。 */
+  pruneSessionsExcept(actors: string[]): void {
+    this.write(() => {
+      const keep = new Set(actors);
+      for (const row of this.all('SELECT DISTINCT actor FROM sessions')) {
+        if (!keep.has(row.actor)) this.exec('DELETE FROM sessions WHERE actor=?', row.actor);
+      }
+    });
+  }
 }
