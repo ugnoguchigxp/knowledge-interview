@@ -1,4 +1,4 @@
-import { overlayKinds, transitions } from '../../../src/presentation/contracts.js';
+import type { overlayKinds, transitions } from '../../../src/presentation/contracts.js';
 import type { PresentationItem, PresentationOp, Rect, RenderJob, RenderQuality, Visual } from '../presentation-client.js';
 
 export const statusLabel = { draft: '下書き', approved: '承認済み', needs_review: '要再確認' } as const;

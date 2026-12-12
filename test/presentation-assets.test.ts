@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
-import { Problem, type Config } from '../src/config.js';
+import type { Problem, Config } from '../src/config.js';
 import type { Transcript } from '../src/contracts.js';
 import { assetDir, inspectMedia } from '../src/media.js';
 import { run } from '../src/process.js';

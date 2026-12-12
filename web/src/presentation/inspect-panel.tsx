@@ -24,14 +24,23 @@ export function InspectPanel({ id, item, body, detail, reviewer, material, start
     <div className="panel-heading"><h2 id="pv-inspect-heading">検査</h2>
       <span className={'badge ' + (gate.ok ? 'good' : 'warn')}>{gate.ok ? '公開の条件を満たしています' : '公開の条件を満たしていません'}</span></div>
     {!gate.ok && <div><h3>公開の条件</h3>
-      <ul className="pv-issues">{gate.problems.map((problem, index) => <li key={index}>{problem.message} {link(problem.sceneId)}
-        <small className="muted"> {problem.code}</small></li>)}</ul></div>}
+      <ul className="pv-issues">{gate.problems.map((problem, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 公開の条件の問題には id がなく、同じ文面・同じ場面の指摘が重複しうる。一覧は検査のたびに丸ごと作り直す読み取り専用の表示で、並べ替えや部分更新はない
+        <li key={index}>{problem.message} {link(problem.sceneId)}
+          <small className="muted"> {problem.code}</small></li>
+      ))}</ul></div>}
     <div><h3>読みやすさ（エラー {errors.length} · 警告 {warnings.length}）</h3>
       {!lint.length && <p className="muted">指摘はありません。</p>}
-      <ul className="pv-issues">{[...errors, ...warnings].map((issue, index) => <li key={index}>
-        <span className={'badge ' + (issue.level === 'error' ? 'warn' : '')}>{issue.level === 'error' ? 'エラー' : '警告'}</span> {issue.message} {link(issue.sceneId)}</li>)}</ul></div>
+      <ul className="pv-issues">{[...errors, ...warnings].map((issue, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 読みやすさの指摘には id がなく、同じ文面・同じ場面の指摘が重複しうる。一覧は検査のたびに丸ごと作り直す読み取り専用の表示で、並べ替えや部分更新はない
+        <li key={index}>
+          <span className={'badge ' + (issue.level === 'error' ? 'warn' : '')}>{issue.level === 'error' ? 'エラー' : '警告'}</span> {issue.message} {link(issue.sceneId)}</li>
+      ))}</ul></div>
     {gate.warnings.length > 0 && <div><h3>注意</h3>
-      <ul className="pv-issues">{gate.warnings.map((issue, index) => <li key={index}>{issue.message} {link(issue.sceneId)}</li>)}</ul></div>}
+      <ul className="pv-issues">{gate.warnings.map((issue, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 注意の指摘には id がなく、同じ文面・同じ場面の指摘が重複しうる。一覧は検査のたびに丸ごと作り直す読み取り専用の表示で、並べ替えや部分更新はない
+        <li key={index}>{issue.message} {link(issue.sceneId)}</li>
+      ))}</ul></div>}
     <div>
       <h3>人の確認</h3>
       <p className="muted">人物が映る場面と、塗りつぶし・ぼかしのある場面は、人が確認した記録が公開の条件です。場面を編集すると確認が必要になる場合があります。</p>

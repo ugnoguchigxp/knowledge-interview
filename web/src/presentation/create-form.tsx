@@ -60,7 +60,7 @@ export function CreateForm({ projectId, material, run, onCreated }: {
             </span></li>)}
         </ol>
       </div>}
-      <button className="primary" disabled={busy || !picked.length || !title.trim()}>{busy ? '作成中…' : '下書きを作成'}</button>
+      <button type="submit" className="primary" disabled={busy || !picked.length || !title.trim()}>{busy ? '作成中…' : '下書きを作成'}</button>
     </form>
   </section>;
 }

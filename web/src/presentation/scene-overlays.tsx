@@ -110,11 +110,11 @@ export function OverlayEditor({ id, revision, scene, startUs, ratio, overlay, at
         <input type="number" min={0} max={scene.durationUs / 1e6} step="0.05" value={secondsOf(time)} aria-label="場面内の時刻（秒、数値入力）"
           onChange={(event) => { setAt(Math.min(scene.durationUs - 1, Math.max(0, toUs(Number(event.target.value))))); setDraft(null); }} />
       </span></label>
-    <div className="fields pv-rect-fields" role="group" aria-label="矩形の位置と大きさ（画面に対する％）">
+    <fieldset className="fields pv-rect-fields" aria-label="矩形の位置と大きさ（画面に対する％）">
       {(['左', '上', '幅', '高さ'] as const).map((name, index) => <label key={name}>{name}（％）
         <input type="number" min={0} max={100} step="0.5" value={shown ? percent(shown[index]) : ''} placeholder="—"
           onChange={(event) => setField(index, Number(event.target.value))} /></label>)}
-    </div>
+    </fieldset>
     <div className="fields">
       <label>種類<select value={kind} onChange={(event) => setKind(event.target.value as Overlay['kind'])}>
         {overlayKinds.map((name) => <option key={name} value={name}>{overlayLabel[name]}</option>)}</select></label>

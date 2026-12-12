@@ -299,14 +299,14 @@ export function composeHtml(input: ComposeInput): string {
       parts.push(visualHtml(index, scene, resolved, place.startUs, durationUs));
       const view = viewStyle(context, index, scene, durationUs);
       if (view) context.style.add(view);
-      scene.overlays.forEach((overlay, j) => parts.push(overlayHtml(context, index, j, overlay, place.startUs, durationUs)));
+      scene.overlays.forEach((overlay, j) => { parts.push(overlayHtml(context, index, j, overlay, place.startUs, durationUs)); });
       parts.push(pipHtml(index, scene, resolved, place.startUs, durationUs));
       parts.push(glossaryHtml(scene));
       if (scene.visual.kind !== 'title') {
         parts.push(`<div class="role" style="background:${role.color}"></div>` +
           `<div class="role-label" style="background:${role.color}" data-ki-text="role">${escapeHtml(role.label)}</div>`);
       }
-      scene.captions.forEach((caption, j) => parts.push(captionHtml(index, j, caption, place.startUs)));
+      scene.captions.forEach((caption, j) => { parts.push(captionHtml(index, j, caption, place.startUs)); });
 
       const transitionS = secs(Math.min(layout.transitionSeconds * 1e6, durationUs));
       if (scene.transition === 'fade') context.style.add(`#s${index}{${animation('enter-fade', transitionS, '0')}}`);

@@ -22,7 +22,7 @@ export function PresentationEditor({ id, role, run, material, onClose }: {
   const [position, setPosition] = useState(0);
 
   if (!detail) {
-    return <div className="stack pv"><button className="link" onClick={onClose}>← 解説動画の一覧へ</button>
+    return <div className="stack pv"><button type="button" className="link" onClick={onClose}>← 解説動画の一覧へ</button>
       {result?.error ? <p role="alert" className="error-text">{result.error}</p> : <p role="status">解説動画を読み込んでいます…</p>}</div>;
   }
   const item = local ?? detail.item;
@@ -43,7 +43,7 @@ export function PresentationEditor({ id, role, run, material, onClose }: {
     <section className="panel" aria-labelledby="pv-title">
       <div className="panel-heading">
         <div>
-          <button className="link" onClick={onClose}>← 解説動画の一覧へ</button>
+          <button type="button" className="link" onClick={onClose}>← 解説動画の一覧へ</button>
           <h2 id="pv-title">{body.title}</h2>
           <div className="tools"><span className={'badge ' + statusClass(item.status)}>{statusLabel[item.status]}</span>
             <span className="muted">{body.chapters.length} 章 · {sceneCount(body)} 場面 · {clock(totalUs(body))} · 版 {item.draftId}</span></div>
@@ -64,7 +64,7 @@ export function PresentationEditor({ id, role, run, material, onClose }: {
     </section>
     {stale && <div className="notice error" role="alert">
       <span>{stale || '他の人が先に保存しました。'} 最新の下書きを読み込んでからやり直してください。</span>
-      <button className="link" onClick={reloadLatest}>最新を読み込む</button></div>}
+      <button type="button" className="link" onClick={reloadLatest}>最新を読み込む</button></div>}
     {result?.error && <p role="alert" className="error-text">{result.error}</p>}
     <div className="pv-grid">
       <div className="stack">
@@ -100,7 +100,7 @@ function TitleForm({ body, busy, apply }: { body: PresentationBody; busy: boolea
     }}>
       <label>タイトル<input value={title} maxLength={160} required onChange={(event) => setTitle(event.target.value)} /></label>
       <label>説明<textarea rows={2} value={description} maxLength={2000} onChange={(event) => setDescription(event.target.value)} /></label>
-      <button disabled={busy || !dirty || !title.trim()}>保存</button>
+      <button type="submit" disabled={busy || !dirty || !title.trim()}>保存</button>
     </form>
   </details>;
 }

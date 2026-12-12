@@ -35,11 +35,11 @@ export function RevisionPanel({ id, item, revisions, exec, busy, adopt, material
       </li>)}
     </ul>
     {error && <p role="alert" className="error-text">{error}</p>}
-    {open && <div className="subpanel stack" role="region" aria-label="過去の版の内容">
+    {open && <section className="subpanel stack" aria-label="過去の版の内容">
       <h3>{open.body.title}</h3>
       <ReadOnlyOutline body={open.body} material={material} />
-      {open.id !== item.draftId && <button disabled={busy} onClick={() => void exec(async () => adopt(await savePresentation(id, item.draftId, open.body)),
+      {open.id !== item.draftId && <button type="button" disabled={busy} onClick={() => void exec(async () => adopt(await savePresentation(id, item.draftId, open.body)),
         'この版の本文を新しい版として保存しました。')}>この版の本文で保存（復元）</button>}
-    </div>}
+    </section>}
   </section>;
 }

@@ -6,13 +6,16 @@ import { Problem } from '../src/config.js';
 import { plainLanguage } from '../src/presentation/rewrite.js';
 import { temporary, testConfig } from './fixtures.js';
 
+/** 書き換えの依頼として送られる本文（system と user の2通）。 */
+type ChatRequest = { model: string; messages: [{ content: string }, { content: string }] };
+
 /** チャット補完APIを模した一時サーバー。固定の返答を返し、受け取った依頼を記録する。 */
-async function withModel<T>(reply: string | number, run: (url: string, requests: { path: string; body: any }[]) => Promise<T>) {
-  const requests: { path: string; body: any }[] = [];
+async function withModel<T>(reply: string | number, run: (url: string, requests: { path: string; body: ChatRequest }[]) => Promise<T>) {
+  const requests: { path: string; body: ChatRequest }[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk)).on('end', () => {
-      requests.push({ path: request.url ?? '', body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+      requests.push({ path: request.url ?? '', body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as ChatRequest });
       if (typeof reply === 'number') { response.statusCode = reply; response.end('{}'); return; }
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));

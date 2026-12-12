@@ -13,6 +13,7 @@ export function StillView({ id, atUs, revision, ratio, label, children }: {
     return () => window.clearTimeout(timer);
   }, [atUs]);
   const src = stillUrl(id, shown, revision);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: src は effect の中では使わず、画像の URL が変わったときだけ読み込み中の表示に戻すための合図にしている。外すと新しい画像の読み込み中も前の「読み込み済み」のままになる
   useEffect(() => { setState('loading'); }, [src]);
   return <div className="pv-still" style={{ aspectRatio: ratio }}>
     <img src={src} alt={label} onLoad={() => setState('ready')} onError={() => setState('error')} draggable={false} />

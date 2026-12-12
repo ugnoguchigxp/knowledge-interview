@@ -104,7 +104,7 @@ export function AddScene({ chapter, material, busy, apply, onAdded }: {
       <select value={chosen} onChange={(event) => setEvidenceId(event.target.value)}>
         {images.map(({ evidence, assetName }) => <option key={evidence.id} value={evidence.id}>
           {assetName} {clock(evidence.startUs)} {evidence.reason.slice(0, 24)}</option>)}</select></label>}
-    <button disabled={busy || chapter.scenes.length >= 40 || (kind === 'still' && !chosen)}>「{chapter.title}」に場面を追加</button>
+    <button type="submit" disabled={busy || chapter.scenes.length >= 40 || (kind === 'still' && !chosen)}>「{chapter.title}」に場面を追加</button>
   </form>;
 }
 

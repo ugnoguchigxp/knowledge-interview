@@ -50,7 +50,6 @@ async function setup(t: TestContext) {
   const created = async () => (await run('editor', 'presentation', 'new', project.id, '--title', '設備点検の基本', '--items', saved.id)).out as unknown as PresentationItem;
   return { temp, config, store, vault, project, assetId, itemId: saved.id, evidenceId, run, json, created };
 }
-type Setup = Awaited<ReturnType<typeof setup>>;
 const scenesOf = (item: PresentationItem): Scene[] => item.draft.body.chapters.flatMap((chapter) => chapter.scenes);
 const failure = (code: number, pattern?: RegExp) => (error: Error & { statusCode?: number }) =>
   error.statusCode === code && (!pattern || pattern.test(error.message));

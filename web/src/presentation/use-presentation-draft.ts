@@ -14,6 +14,7 @@ export function usePresentationDraft(id: string, run: Run) {
   const [stale, setStale] = useState<string>();
   const [busy, setBusy] = useState(false);
   const reload = () => setVersion((value) => value + 1);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: detail は effect の中では使わず、サーバーから読み直した内容が届いたときだけ手元の下書きを捨てるための合図にしている。外すと再読み込み後も古い手元の下書きが残る
   useEffect(() => { setLocal(undefined); }, [detail]);
 
   /** 版を変える操作・時間のかかる操作を1つずつ実行する（実行中は他の操作を止める）。 */
