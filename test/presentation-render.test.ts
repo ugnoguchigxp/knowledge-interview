@@ -250,8 +250,10 @@ test('stills are identical in any order and match the same frame of a full rende
 test('an abort signal stops the render and releases the browser', { skip }, async () => {
   const controller = new AbortController();
   const started = Date.now();
-  await assert.rejects(renderVideo(config, project, join(work, 'cancelled.mp4'), { fps, quality: 'standard' }, (percent, message) => {
-    if (/Capturing frame/i.test(message) && percent >= 27) controller.abort();
+  await assert.rejects(renderVideo(config, project, join(work, 'cancelled.mp4'), { fps, quality: 'standard' }, (percent) => {
+    // 取り込みの途中（25% からフレームが進み始める）で止める。段階の名前は取り込みの方式
+    // （Capturing frame / Streaming frame / Layered composite frame など）と環境（CPU数）で変わるので、文言には頼らない。
+    if (percent >= 27 && percent < 100) controller.abort();
   }, controller.signal), (error) => error instanceof Error && error.name === 'AbortError');
   assert.ok(Date.now() - started < 60_000);
   assert.deepEqual(await settled(), [], 'no browser or ffmpeg process is left after cancel');

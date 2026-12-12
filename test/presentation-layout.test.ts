@@ -14,7 +14,9 @@ const config = configuration({});
 const fps = 30;
 const browser = renderBrowserPath(config) ?? config.chromium;
 const skip = browser && existsSync(browser) ? false : 'ブラウザが見つかりません';
+// KI_TEST_LAYOUT_FONT で字体を指定すると、環境に入っている字体より先に使う（別の字体で検査したいとき用）。
 const fontCandidates = [
+  ...(process.env.KI_TEST_LAYOUT_FONT ? [process.env.KI_TEST_LAYOUT_FONT] : []),
   '/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc', '/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc',
   '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc', '/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc',
 ];

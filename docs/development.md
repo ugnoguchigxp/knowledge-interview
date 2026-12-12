@@ -25,6 +25,6 @@ pnpm benchmark --visual
 pnpm benchmark --minutes 5
 ~~~
 
-実ASRのテストには `pnpm setup:whisper` が必要です。合成音声はmacOSのKyokoを使います。別環境では `KI_TEST_JAPANESE_AUDIO` に台本と同じ読み上げ音声を指定できます。実ブラウザテストはビルドした画面とFastifyのインメモリ経路を使います。計測に利用する素材とライセンスは[受け入れ記録](acceptance.md)と[ライセンス台帳](licenses.md)を参照してください。
+実ASRのテストには `pnpm setup:whisper` が必要です。合成音声はmacOSのKyokoを使います。別環境では `KI_TEST_JAPANESE_AUDIO` に台本と同じ読み上げ音声を指定できます。実ブラウザテストはビルドした画面とFastifyのインメモリ経路を使います。ページ内の読みやすさの検査（`test/presentation-layout.test.ts`）は、既定ではヒラギノまたは Noto Sans CJK を使い、`KI_TEST_LAYOUT_FONT` に字体ファイルを指定すると別の字体で確かめられます（字体の高さが違っても、枠に収まる文字を誤って指摘しないことの確認用）。計測に利用する素材とライセンスは[受け入れ記録](acceptance.md)と[ライセンス台帳](licenses.md)を参照してください。
 
 `pnpm test:browser:live` は、専用の一時ディレクトリとループバックの空きポートを使い、APIとWorkerの起動・停止・再起動を含む試験を実行します。

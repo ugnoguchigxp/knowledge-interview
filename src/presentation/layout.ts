@@ -93,6 +93,24 @@ function measure(arg: { margin: number; minInterval: number }): PageResult {
     Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2;
   const inside = (inner: Box, outer: Box, slack: number) => inner.left >= outer.left - slack && inner.top >= outer.top - slack &&
     inner.right <= outer.right + slack && inner.bottom <= outer.bottom + slack;
+  /**
+   * 行の高さが字体の高さ（ascent + descent）より低いとき、はみ出す分の半分（px）。
+   * 文字の領域は行の上下に半分ずつはみ出し、scrollHeight には下側が数えられる。
+   * Noto Sans CJK は 1.448em あるので line-height 1.25 でも 9px ほどはみ出すが、字そのものは枠の中にある。
+   * 行が1本増える（行の高さ以上）ほどのはみ出しは、この分を足しても検出できる。
+   */
+  const leadingDeficit = (el: Element) => {
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+    if (!Number.isFinite(lineHeight)) return 0;
+    let content = 0;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) content = Math.max(content, rect.height);
+    }
+    return Math.max(0, (content - lineHeight) / 2);
+  };
   const hiding = (kind: string | null) => kind === 'mask' || kind === 'blur';
   const safe: Box = { left: width * arg.margin, top: height * arg.margin, right: width * (1 - arg.margin), bottom: height * (1 - arg.margin) };
 
@@ -113,7 +131,7 @@ function measure(arg: { margin: number; minInterval: number }): PageResult {
       const box = rectOf(text);
       const display = getComputedStyle(text).display;
       const scrolls = display !== 'inline' &&
-        (text.scrollWidth > text.clientWidth + 1 || text.scrollHeight > text.clientHeight + 1);
+        (text.scrollWidth > text.clientWidth + 1 || text.scrollHeight > text.clientHeight + 1 + leadingDeficit(text));
       const container = text.parentElement?.closest('[data-ki-fit],[data-ki-shape]');
       const outside = container ? !inside(box, rectOf(container), 1.5) : false;
       if (scrolls || outside) report({ code: 'text-overflow', ...base });
