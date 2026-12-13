@@ -67,6 +67,7 @@ pnpm start:all
 | `KI_MAX_UPLOAD_BYTES`、`KI_MAX_DURATION_SECONDS` | 素材の上限（既定8 GiB、3600秒）。 |
 | `KI_ALLOWED_PROVIDER_ORIGINS`、`KI_PROVIDER_KEY` | ホスト外のProviderの許可先と認証鍵。 |
 | `KI_LLM_URL`、`KI_LLM_KEY`、`KI_CORRECTION_MODEL`、`KI_TRANSCRIPT_CORRECTION` | テキスト生成の接続先と鍵、文字起こし補正のモデルと停止（`0`）。詳細は[モデル](models.md)。 |
+| `KI_LLM_VISION`、`KI_KEYFRAME_PER_MINUTE`、`KI_KEYFRAME_MAX` | 画像付きの知識抽出（`1` で有効）と、場面画像の枚数の上限。詳細は[モデル](models.md)。 |
 | `KI_VAULT`、`KI_VAULT_KEY` | 秘密情報の保管庫（`keyring`、`file`、`env`）とBase64の32バイト鍵。 |
 | `KI_WHISPER_BIN`、`KI_WHISPER_MODEL` | 既定は `$KI_DATA_DIR/models/`。Dockerでは `/opt/ki/models/`。 |
 | `KI_FFMPEG`、`KI_FFPROBE`、`KI_CHROMIUM` | 実行ファイルの指定。 |

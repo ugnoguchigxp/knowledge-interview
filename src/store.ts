@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { Config } from './config.js';
 import type {
-  CandidateGroup, CaptureKind, DocumentLayout, Job, JobScope, JobState, KnowledgeBody, KnowledgeInput, KnowledgeItem,
+  CandidateGroup, CaptureKind, DocumentLayout, Job, JobScope, JobState, Keyframe, KeyframeExclusion, KnowledgeBody, KnowledgeInput, KnowledgeItem,
   KnowledgeRevision, MediaInfo, Mode, ProjectInput, ProviderKind, Role, ScenarioBody, ScenarioInput, ScenarioItem,
   NavigationEntry, ScenarioRevision, ScenarioRun, ScreenSettings, Segment, SecretInfo, SecretInfoInput, StageRun,
   StepRunResult, Transcript, TranscriptInput, VerifyTarget,
@@ -40,6 +40,10 @@ export class Store {
   providerPermissions(project: string, actor: string) { return this.r.projects.providerPermissions(project, actor); }
   auditTrail(project: string, actor: string) { return this.r.projects.auditTrail(project, actor); }
   allowProvider(project: string, origin: string, kind: ProviderKind) { return this.r.projects.allowProvider(project, origin, kind); }
+  providerAllowed(project: string, origin: string, kind: ProviderKind) { return this.r.projects.providerAllowed(project, origin, kind); }
+  recordProviderSend(project: string, origin: string, kind: ProviderKind, count: number, jobId: string) {
+    return this.r.projects.recordProviderSend(project, origin, kind, count, jobId);
+  }
   projectContext(project: string) { return this.r.projects.projectContext(project); }
   setProviderPermission(project: string, actor: string, origin: string, kind: ProviderKind, allow: boolean) {
     return this.r.projects.setProviderPermission(project, actor, origin, kind, allow);
@@ -76,6 +80,8 @@ export class Store {
   expireAssets() { return this.r.assets.expireAssets(); }
   prepare(asset: string, value: PreparedMedia) { return this.r.assets.prepare(asset, value); }
   setGroups(asset: string, value: CandidateGroup[]) { return this.r.assets.setGroups(asset, value); }
+  setKeyframes(asset: string, value: Keyframe[]) { return this.r.assets.setKeyframes(asset, value); }
+  setKeyframeExclusions(asset: string, value: KeyframeExclusion[]) { return this.r.assets.setKeyframeExclusions(asset, value); }
 
   job(id: string): Job { return this.r.jobs.job(id); }
   jobs(asset: string): Job[] { return this.r.jobs.jobs(asset); }
@@ -189,6 +195,7 @@ export class Store {
   allowedVerifyOrigins(project: string, body: Pick<ScenarioBody, 'origins'>): string[] { return this.r.secrets.allowedVerifyOrigins(project, body); }
 
   participants(project: string): Participant[] { return this.r.people.participants(project); }
+  assetParticipantsConsented(asset: string) { return this.r.meetings.assetParticipantsConsented(asset); }
   participant(id: string): Participant { return this.r.people.participant(id); }
   participantFor(id: string, actor: string, role: Role = 'editor'): Participant { return this.r.people.participantFor(id, actor, role); }
   createParticipant(project: string, actor: string, input: ParticipantInput): Participant {

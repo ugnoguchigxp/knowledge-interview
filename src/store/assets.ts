@@ -1,5 +1,7 @@
 import { Problem, now } from '../config.js';
-import type { CandidateGroup, CaptureKind, JobScope, MediaInfo, Mode, Role, NavigationEntry, ScreenSettings } from '../contracts.js';
+import type {
+  CandidateGroup, CaptureKind, JobScope, Keyframe, KeyframeExclusion, MediaInfo, Mode, Role, NavigationEntry, ScreenSettings,
+} from '../contracts.js';
 import type { PreparedMedia } from '../media.js';
 import { cleanUrl, maxNavigationEntries } from '../navigation.js';
 import { Domain, type Row, encode, decode } from './shared.js';
@@ -11,6 +13,7 @@ function toAsset(r: Row): Asset {
     info: decode(r.info), prepared: decode(r.prepared), transcriptId: r.transcript_id,
     groups: decode(r.groups), createdAt: r.created_at, deleted: !!r.deleted_at,
     capture: r.capture === 'screen' ? 'screen' : 'camera', screen: decode(r.screen || '{"roi":null}'),
+    keyframes: decode(r.keyframes || '[]'), keyframeExclusions: decode(r.keyframe_exclusions || '[]'),
   };
 }
 /** URLの記録を時刻順に並べ、保存できないURLを除き、同じURLの連続をまとめる。 */
@@ -133,5 +136,11 @@ export class Assets extends Domain {
   }
   setGroups(asset: string, value: CandidateGroup[]) {
     this.exec("UPDATE assets SET groups=? WHERE id=? AND deleted_at IS NULL", encode(value), asset);
+  }
+  setKeyframes(asset: string, value: Keyframe[]) {
+    this.exec("UPDATE assets SET keyframes=? WHERE id=? AND deleted_at IS NULL", encode(value), asset);
+  }
+  setKeyframeExclusions(asset: string, value: KeyframeExclusion[]) {
+    this.exec("UPDATE assets SET keyframe_exclusions=? WHERE id=? AND deleted_at IS NULL", encode(value), asset);
   }
 }

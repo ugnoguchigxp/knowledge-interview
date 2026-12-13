@@ -61,11 +61,19 @@ export class Projects extends Domain {
     return { name: String(row.name), equipment: String(row.equipment), site: String(row.site), process: String(row.process) };
   }
   allowProvider(project: string, origin: string, kind: ProviderKind) {
-    const host = new URL(origin).hostname;
-    if (['127.0.0.1', 'localhost', '[::1]'].includes(host)) return;
-    if (!this.one('SELECT 1 FROM provider_permissions WHERE project_id=? AND origin=? AND kind=?', project, origin, kind)) {
+    if (!this.providerAllowed(project, origin, kind)) {
       throw new Problem(403, 'このプロジェクトとデータ種別には外部送信の許可がありません。');
     }
+  }
+  /** 例外を投げずに外部送信の許可を確かめる。同じホストの接続先は常に許可。 */
+  providerAllowed(project: string, origin: string, kind: ProviderKind): boolean {
+    const host = new URL(origin).hostname;
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(host)) return true;
+    return !!this.one('SELECT 1 FROM provider_permissions WHERE project_id=? AND origin=? AND kind=?', project, origin, kind);
+  }
+  /** 画像を外部へ送ったことを監査に残す。値や画像は記録しない。 */
+  recordProviderSend(project: string, origin: string, kind: ProviderKind, count: number, jobId: string) {
+    this.write(() => this.audit(project, 'system', 'provider.send-images', origin + ' ' + kind + '×' + count + ' job:' + jobId));
   }
   setProviderPermission(project: string, actor: string, origin: string, kind: ProviderKind, allow: boolean) {
     this.write(() => {

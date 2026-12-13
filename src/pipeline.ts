@@ -1,19 +1,22 @@
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { CandidateGroup, Job, KnowledgeBody, Mode, Segment, StepRunResult } from './contracts.js';
+import type { CandidateGroup, Job, Keyframe, KnowledgeBody, KnowledgeImage, Mode, Observation, Segment, StepRunResult } from './contracts.js';
 import { paramNamePattern } from './contracts.js';
-import { Problem, messageOf, type Config } from './config.js';
+import { Problem, messageOf, providerEndpoint, type Config } from './config.js';
 import {
   assetDir, containedPath, cutClip, cutOriginalAudio, extractFrames, ffmpegBase, inputArgs,
   prepareMedia, sampleFrames, seconds, waveform, type FrameSample, type PreparedMedia,
 } from './media.js';
 import { run } from './process.js';
 import { correctTranscript } from './correction.js';
-import { generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
+import { type Authorization, generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
 import { conditionQuestions, parameterQuestions, runQuestions } from './learning.js';
 import { Redactor } from './redact.js';
-import { analyzeScreen, type OcrLine } from './steps.js';
+import { analyzeScreen, type NBox, type OcrLine } from './steps.js';
+import { prepareKnowledgeImages, secretRegionsFor, type OutgoingImage } from './image-egress.js';
+import { keyframeObservations, readKeyframes } from './keyframe-reading.js';
+import { keyframeLimit, selectKeyframes } from './keyframes.js';
 import type { Asset, ClaimedJob, Store, StoredEvidence } from './store.js';
 import { llmChooser, verifyScenario } from './verify.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
@@ -109,7 +112,7 @@ async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset
     return { primary: [], candidate: [], provider: '音声トラックなし', timeSource: '原本時刻' };
   }
   const source = containedPath(directory, prepared.audio);
-  const acting = (origin: string, kind: 'audio' | 'transcript') => store.allowProvider(asset.projectId, origin, kind);
+  const acting: Authorization = (origin, kind) => store.allowProvider(asset.projectId, origin, kind);
   const baseTranscript = store.transcript(asset.id, asset.transcriptId);
   const requested = job.section ?? { startUs: 0, endUs: asset.info.durationUs };
   const range = { ...requested, startUs: Math.max(requested.startUs, asset.info.audio.startUs - asset.info.originUs) };
@@ -247,9 +250,83 @@ async function aligned(config: Config, source: string, segments: Segment[], dire
   });
 }
 
+const causeLabels: Record<Keyframe['cause'], string> = {
+  cut: 'カット', overlay: '部分変化', gradual: '緩やかな変化', fallback: '補完', state: '画面状態',
+};
+
+/**
+ * 実写の場面画像を選び、原本から抽出して根拠に加える。区間指定の再解析では、区間の外の場面画像を残す。
+ * 返す keyframes は保存後の全体（区間の外を含む）。Balanced 以上では場面画像の文字、High Accuracy では内容も読む。
+ */
+async function cameraKeyframes(config: Config, asset: Asset, original: string, frames: FrameSample[], mode: ClaimedJob['mode'],
+  directory: string, prefix: string, signal: AbortSignal, notices: string[], section: Span | null, existing: StoredEvidence[],
+  images: StoredEvidence[], byPts: Map<string, StoredEvidence>, redactor: Redactor): Promise<Keyframe[]> {
+  const outside = section ? asset.keyframes.filter((keyframe) => keyframe.timeUs < section.startUs || keyframe.timeUs > section.endUs)
+    .map((keyframe) => ({ ...keyframe, appearances: [...keyframe.appearances] })) : [];
+  const selection = selectKeyframes(frames, {
+    durationUs: asset.info.durationUs, perMinute: config.keyframePerMinute, max: config.keyframeMax,
+    section, existing: outside, exclusions: asset.keyframeExclusions,
+  });
+  notices.push(...selection.notices);
+  for (const { existingIndex, timeUs } of selection.reappearances) {
+    const target = outside[existingIndex];
+    // 同じ区間の再解析でサンプルの時刻が少しずれても、同じ再登場を重ねて記録しない（2秒以内は同じとみなす）
+    if (target && !target.appearances.some((known) => Math.abs(known - timeUs) < 2_000_000)) {
+      target.appearances = [...target.appearances, timeUs].sort((a, b) => a - b);
+    }
+  }
+  const reusable = new Map(existing.filter((entry) => entry.kind === 'image' && entry.pts !== null && entry.parentId === null)
+    .map((entry) => [entry.pts!, entry]));
+  const found = new Map<string, StoredEvidence>();
+  const missing: FrameSample[] = [];
+  for (const candidate of selection.keyframes) {
+    const known = byPts.get(candidate.pts) || reusable.get(candidate.pts);
+    if (known && (await stat(containedPath(directory, known.path)).catch(() => null))?.size) found.set(candidate.pts, known);
+    else missing.push({ pts: candidate.pts, timeBase: candidate.timeBase, timeUs: candidate.timeUs, quality: 0, change: 0 });
+  }
+  if (missing.length) await extractFrames(config, original, asset.info, missing, join(directory, prefix + '-key-%04d.png'), signal);
+  const causes = new Map(selection.keyframes.map((candidate) => [candidate.pts, candidate.cause]));
+  for (const [i, frame] of missing.entries()) {
+    const path = prefix + '-key-' + String(i).padStart(4, '0') + '.png';
+    if (!(await stat(containedPath(directory, path))).size) throw new Problem(422, '場面画像の抽出を確認できません。');
+    const evidence: StoredEvidence = {
+      id: randomUUID(), assetId: asset.id, kind: 'image', path, pts: frame.pts, timeBase: frame.timeBase,
+      startUs: frame.timeUs, endUs: null, reason: '場面転換（' + causeLabels[causes.get(frame.pts)!] + '）', parentId: null,
+      streamIndex: asset.info.video?.index,
+    };
+    images.push(evidence);
+    byPts.set(frame.pts, evidence);
+    found.set(frame.pts, evidence);
+  }
+  const previous = new Map(asset.keyframes.map((keyframe) => [keyframe.evidenceId, keyframe]));
+  const chosen: Keyframe[] = selection.keyframes.map((candidate) => {
+    const evidenceId = found.get(candidate.pts)!.id;
+    const before = previous.get(evidenceId);
+    return {
+      evidenceId, pts: candidate.pts, timeUs: candidate.timeUs, appearances: candidate.appearances, cause: candidate.cause,
+      textness: candidate.textness, dhash: candidate.dhash,
+      ...(before?.ocr !== undefined ? { ocr: before.ocr } : {}), ...(before?.description !== undefined ? { description: before.description } : {}),
+    };
+  });
+  // 以前の読み取りがない場面画像だけを読む。保存する文字は伏字を通す。
+  const unread = chosen.filter((keyframe) => (mode !== 'Fast' && keyframe.ocr === undefined) || (mode === 'High Accuracy' && keyframe.description === undefined));
+  if (unread.length && mode !== 'Fast') {
+    const evidence = new Map([...found.values()].map((entry) => [entry.id, entry]));
+    const readings = await readKeyframes(config, unread.map((keyframe) => ({
+      evidenceId: keyframe.evidenceId, timeUs: keyframe.timeUs, path: containedPath(directory, evidence.get(keyframe.evidenceId)!.path),
+    })), { ocr: true, vision: mode === 'High Accuracy', redactor, signal, notices });
+    for (const keyframe of chosen) {
+      const reading = readings.get(keyframe.evidenceId);
+      if (reading?.ocr !== undefined && keyframe.ocr === undefined) keyframe.ocr = reading.ocr;
+      if (reading?.description !== undefined && keyframe.description === undefined) keyframe.description = reading.description;
+    }
+  }
+  return [...outside, ...chosen].sort((a, b) => a.timeUs - b.timeUs);
+}
+
 async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMedia, original: string,
   segments: Segment[], mode: ClaimedJob['mode'], directory: string, prefix: string, signal: AbortSignal, notices: string[],
-  section: Span | null, existing: StoredEvidence[], queryHints: ReadonlyMap<string, string>) {
+  section: Span | null, existing: StoredEvidence[], queryHints: ReadonlyMap<string, string>, redactor: Redactor) {
   const frames = (await sampleFrames(config, original, asset.info, signal)).filter((frame) =>
     !section || inWindow(frame.timeUs, bounds(section.startUs - 15_000_000, section.endUs + 12_000_000, asset.info.durationUs)));
   const estimates = new Map<string, Span[]>();
@@ -308,6 +385,9 @@ async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMed
     byPts.set(frame.pts, evidence);
   }
 
+  const keyframes = asset.info.video ? await cameraKeyframes(config, asset, original, frames, mode, directory, prefix, signal,
+    notices, section, existing, images, byPts, redactor) : null;
+
   const observations = new Map<string, string[]>();
   const candidates = planned.filter((g) => g.segmentId && g.frames.length).slice(0, 12);
   const paths = candidates.map((g) => ({
@@ -337,7 +417,7 @@ async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMed
     if (Array.isArray(results)) results.forEach((values, index) => {
       if (Array.isArray(values) && candidates[index]?.segmentId) {
         const text = values.filter((s) => typeof s === 'string').join(' ').slice(0, 500);
-        if (text) observations.set(candidates[index].segmentId!, ['画像の読み取り候補: ' + text]);
+        if (text) observations.set(candidates[index].segmentId!, ['画像の読み取り候補: ' + redactor.text(text).slice(0, 500)]);
       }
     });
   }
@@ -346,7 +426,7 @@ async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMed
       { requests: best.map((path, index) => ({ path, query: candidates[index].label })) }, signal));
     if (Array.isArray(results)) results.forEach((value, index) => {
       const id = candidates[index]?.segmentId;
-      if (id && typeof value === 'string') observations.set(id, [...(observations.get(id) || []), value.slice(0, 650)]);
+      if (id && typeof value === 'string') observations.set(id, [...(observations.get(id) || []), redactor.text(value).slice(0, 650)]);
     });
   }
   for (const { frames, ...group } of planned) {
@@ -388,7 +468,7 @@ async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMed
         reason: '発話区間外で目立つ音の変化。原音から切り出した確認候補', parentId: null });
     }
   }
-  return { groups, evidence: images, observations: [...observations.entries()] };
+  return { groups, evidence: images, observations: [...observations.entries()], keyframes };
 }
 
 function humanQueries(store: Store, asset: string, transcriptId: string | null) {
@@ -420,6 +500,52 @@ async function cleanAttempts(config: Config, store: Store, job: ClaimedJob, ownT
       !retained.has(path) && (path.startsWith('run-' + prefix) || path.startsWith('asr-' + prefix)));
     await Promise.all(transient.map((path) => rm(containedPath(directory, path), { force: true, recursive: true })));
   } catch { /* A deleted asset or directory may already have been collected. */ }
+}
+
+/**
+ * 知識抽出に添える場面画像を、送る直前の秘密情報・許可・同意で判定して用意する。
+ * 送れる画像がなければ undefined（文字だけの抽出）。送った枚数は監査に残す。
+ */
+async function knowledgeImages(config: Config, store: Store, asset: Asset, keyframes: Keyframe[], redactor: Redactor,
+  directory: string, prefix: string, jobId: string, signal: AbortSignal, notices: string[],
+): Promise<{ list: KnowledgeImage[]; kind: 'frame' | 'screen-image' } | undefined> {
+  if (!config.llmVision || !config.llmUrl || !config.llmModel) return undefined;
+  if (!keyframes.length) {
+    if (asset.info.video) notices.push('場面画像がないため、画像を添えずに知識を抽出しました。根拠画像の抽出をやり直すと場面画像を作成します。');
+    return undefined;
+  }
+  const origin = providerEndpoint(config, config.llmUrl, '/chat/completions').origin;
+  const kind = asset.capture === 'screen' ? 'screen-image' : 'frame';
+  // 発話の送信が許可されていなければ、知識抽出そのものが行われないので画像も用意しない。
+  if (!store.providerAllowed(asset.projectId, origin, 'transcript')) return undefined;
+  const known = new Map(store.evidence(asset.id).map((entry) => [entry.id, entry]));
+  const regions = kind === 'screen-image' ? (() => {
+    const scenario = store.scenarios(asset.id)[0];
+    if (!scenario) return new Map<string, NBox[]>();
+    return secretRegionsFor({ steps: store.scenarioRevisionOf(scenario.id, scenario.draftId).body.steps, keyframes });
+  })() : new Map();
+  const outgoing: OutgoingImage[] = keyframes.flatMap((keyframe) => {
+    const entry = known.get(keyframe.evidenceId);
+    if (entry?.kind !== 'image') return [];
+    return [{ evidenceId: entry.id, path: containedPath(directory, entry.path), timeUs: keyframe.timeUs, appearances: keyframe.appearances,
+      capture: kind === 'screen-image' ? 'screen' : 'camera', ...(regions.has(entry.id) ? { secretRegions: regions.get(entry.id) } : {}) }];
+  });
+  const workDir = join(directory, prefix + '-send');
+  await mkdir(workDir, { recursive: true });
+  try {
+    const prepared = await prepareKnowledgeImages({
+      config, allowed: (wanted) => store.providerAllowed(asset.projectId, origin, wanted), redactor,
+      consent: store.assetParticipantsConsented(asset.id), images: outgoing, workDir, signal,
+    });
+    notices.push(...prepared.notices);
+    for (const { kind: sentKind, count } of prepared.sent) if (count) {
+      store.recordProviderSend(asset.projectId, origin, sentKind, count, jobId);
+      notices.push('場面画像を外部に送信しました（' + sentKind + '×' + count + '）。');
+    }
+    return prepared.images.length ? { list: prepared.images, kind } : undefined;
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
 }
 
 export async function processClaim(config: Config, store: Store, job: ClaimedJob, options: JobOptions = {}) {
@@ -623,7 +749,7 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       await stage('screen', '画面操作を解析', 58, async () => {
         const result = await analyzeScreen({
           config, asset, settings: asset.screen, original, segments: selected, mode: job.mode, directory, prefix, signal, notices,
-          redactor, secretNames, existing: store.evidence(asset.id),
+          redactor, secretNames, existing: store.evidence(asset.id), section: job.section,
           authorize: (origin, kind) => store.allowProvider(asset.projectId, origin, kind),
         });
         const body = redactor.json(result.body);
@@ -632,18 +758,30 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           questions = [...new Set([...questions, ...conditionQuestions(body, selected), ...parameterQuestions(body)]
             .map((question) => question.slice(0, 500)).filter(Boolean))].slice(0, 25);
         } catch { notices.push('追加質問の候補を作成できませんでした。'); }
-        return { evidence: result.evidence, body: { ...body, questions } };
+        // 区間指定の再解析では、区間の外の場面画像を残す
+        const section = job.section;
+        const outside = section ? store.asset(asset.id).keyframes.filter((keyframe) => keyframe.timeUs < section.startUs || keyframe.timeUs > section.endUs) : [];
+        // 区間の外と合わせて上限を超えたら、今回選んだうち文字の少ない画像から外す
+        const limit = keyframeLimit(asset.info.durationUs, config.keyframePerMinute, config.keyframeMax);
+        const room = Math.max(0, limit - outside.length);
+        const chosen = result.keyframes.length > room
+          ? [...result.keyframes].sort((a, b) => b.textness - a.textness).slice(0, room) : result.keyframes;
+        if (chosen.length < result.keyframes.length) notices.push('場面画像の上限を超えたため、文字の少ない ' + (result.keyframes.length - chosen.length) + ' 枚を外しました。');
+        const keyframes = [...outside, ...chosen].sort((a, b) => a.timeUs - b.timeUs);
+        return { evidence: [...result.evidence, ...result.keyframeEvidence], body: { ...body, questions }, keyframes };
       }, (value) => {
         for (const entry of value.evidence) store.addEvidence(entry);
+        if (value.keyframes) store.setKeyframes(asset.id, value.keyframes);
         return store.addScenarioCandidate(asset.id, transcript?.id ?? null, value.body).id;
       }, () => ['FFmpeg', ...(job.mode === 'Fast' ? [] : [config.python ? config.ocrModel : undefined, config.visionModel])]);
     }
     if (prepared && !screenScope && (job.scope === 'all' || job.scope === 'visual')) {
       const value = await stage('visual', '根拠画像とクリップを抽出', 58,
         () => buildEvidence(config, asset, prepared, original, selected, job.mode, directory, prefix, signal, notices,
-          job.section, store.evidence(asset.id), humanQueries(store, asset.id, transcript?.id ?? null)),
+          job.section, store.evidence(asset.id), humanQueries(store, asset.id, transcript?.id ?? null), redactor),
         (value) => {
           for (const entry of value.evidence) store.addEvidence(entry);
+          if (value.keyframes) store.setKeyframes(asset.id, value.keyframes);
           const outside = job.section ? groups.filter((group) => {
             if (group.segmentId) return !selected.some((segment) => segment.id === group.segmentId);
             return group.endUs <= job.section!.startUs || group.startUs >= job.section!.endUs;
@@ -660,19 +798,41 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
     }
 
     if (job.scope === 'all' || job.scope === 'knowledge') {
-      const images = new Map(groups.filter((group) => group.segmentId).map((group) => [group.segmentId!, group.evidenceIds]));
+      const groupImages = new Map(groups.filter((group) => group.segmentId).map((group) => [group.segmentId!, group.evidenceIds]));
       await stage('knowledge', 'レビュー候補を保存', 84, async () => {
-        const generated = await optional(notices, '構造化知識の生成', signal, () => generateKnowledge(config, selected,
-          observations.map(([segmentId, observations]) => ({ segmentId, observations })),
-          (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal));
+        // 解析の途中で登録された秘密情報も、送信の判定と出力の伏字に使う
+        redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map((secret) => secret.name));
+        const speech = redactor.segments(selected).segments;
+        const current = store.asset(asset.id);
+        const inSection = (timeUs: number) => !job.section || (timeUs >= job.section.startUs && timeUs <= job.section.endUs);
+        const keyframes = current.keyframes.filter((keyframe) => inSection(keyframe.timeUs));
+        const starts = new Map(speech.map((segment) => [segment.id, segment.startUs]));
+        // 実写の場面の説明（人物の描写を含み得る）は、その画像を送ってよいとき（許可と同意）だけ外部へ渡す
+        const llmOrigin = config.llmUrl ? providerEndpoint(config, config.llmUrl, '/chat/completions').origin : null;
+        const describable = current.capture === 'screen' || !llmOrigin || (store.providerAllowed(asset.projectId, llmOrigin, 'frame')
+          && store.assetParticipantsConsented(asset.id));
+        const hints: Observation[] = [
+          ...observations.flatMap(([segmentId, texts]) => texts.map((text) => ({ segmentId, evidenceId: null, timeUs: starts.get(segmentId) ?? 0, text: redactor.text(text) }))),
+          ...keyframeObservations(describable ? keyframes : keyframes.map(({ description: _description, ...keyframe }) => keyframe))
+            .map((hint) => ({ ...hint, text: redactor.text(hint.text) })),
+        ];
+        const images = await knowledgeImages(config, store, current, keyframes, redactor, directory, prefix, job.id, signal, notices);
+        const generated = await optional(notices, '構造化知識の生成', signal, async () => {
+          const result = await generateKnowledge(config, speech, hints,
+            (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal, 'grounded', images);
+          notices.push(...result.notices);
+          return result.bodies;
+        });
         if (!generated?.length && selected.length) {
           notices.push('確認できる発話を引用したレビュー候補を作成しました。');
         }
-        let bodies: KnowledgeBody[] = generated?.length ? generated.map((body) => ({
+        // 引用した場面画像を先に、発話の候補群の画像を後に並べる。モデルの出力は保存前に伏字を通す。
+        let bodies: KnowledgeBody[] = generated?.length ? generated.map((body) => redactor.json({
           ...body, claims: body.claims.map((claim) => ({
-            ...claim, evidenceIds: [...new Set(claim.segmentIds.flatMap((id) => images.get(id) || []))].slice(0, 2),
+            ...claim, evidenceIds: [...new Set([...claim.evidenceIds,
+              ...[...new Set(claim.segmentIds.flatMap((id) => groupImages.get(id) || []))].slice(0, 2)])].slice(0, 4),
           })),
-        })) : quotedKnowledge(distributed(selected, 50), images);
+        })) : quotedKnowledge(distributed(speech, 50), groupImages);
         if (!bodies.length && !selected.length) {
           bodies = groups.filter((g) => g.evidenceIds.length).slice(0, 12).map((g) => ({
             kind: '未解決質問', title: g.label, conditions: '',

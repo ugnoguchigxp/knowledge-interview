@@ -5,6 +5,7 @@
  *                                         --profile は profiles/<名前>.env のモデル設定（KEY=VALUE）を読み込む
  *                                         解析・出力・承認・検索を実行して採点し、前回の同じモードと比べる
  *   pnpm eval score [RUN_ID]              正解や人の判定を直したあと、実行し直さずに採点し直す（既定は最新の実行）
+ *   pnpm eval summarize RUN_ID...         同じ条件の複数回の実行から、シナリオと指標ごとの最悪の値（最小。小さいほど良い指標は最大）を出す
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -14,7 +15,7 @@ import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { configuration, type Config } from '../../src/config.js';
-import { modes, type Mode } from '../../src/contracts.js';
+import { modes, type Keyframe, type Mode } from '../../src/contracts.js';
 import { formats, writeReport } from '../../src/export.js';
 import { ingest, inspectMedia } from '../../src/media.js';
 import { processClaim } from '../../src/pipeline.js';
@@ -25,7 +26,9 @@ import {
   annotationProblems, annotationSchema, emptyAnnotation, evalRoot, labelsSchema, manifestSchema, mediaFile, paths, readJson, readOptional,
   repoRoot, seconds, writeJson, type Annotation, type Labels, type Manifest, type Scenario,
 } from './corpus.js';
-import { bodyText, compare, contentHash, scoreScenario, segmentKey, summary, type RunOutput, type ScenarioScore, type SpanText } from './score.js';
+import {
+  bodyText, compare, contentHash, ratioMetrics, scoreScenario, segmentKey, summary, worstOf, type RunOutput, type ScenarioScore, type SpanText,
+} from './score.js';
 
 const root = evalRoot();
 const where = paths(root);
@@ -95,7 +98,7 @@ async function prepare() {
     const problems = annotationProblems(annotation, scenario.durationSeconds);
     if (scenario.durationSeconds != null && scenario.durationSeconds * 1e6 > config.maxDurationUs) problems.push('素材が KI_MAX_DURATION_SECONDS を超えています。');
     rows.push([scenario.id, scenario.split, annotation.status, 'terms ' + annotation.terms.length, 'refs ' + annotation.references.length,
-      'moments ' + annotation.moments.length, 'knowledge ' + annotation.knowledge.length, 'searches ' + annotation.searches.length,
+      'moments ' + annotation.moments.length, 'knowledge ' + annotation.knowledge.length + '（画面だけ ' + annotation.knowledge.filter((entry) => entry.visualOnly).length + '）', 'searches ' + annotation.searches.length,
       problems.length ? '問題: ' + problems.join(' ') : 'ok'].join('\t'));
   }
   if (changed) {
@@ -134,7 +137,13 @@ async function runScenario(config: Config, store: Store, scenario: Scenario, ann
   const errors: string[] = [];
   const project = store.createProject('local', { name: scenario.title, equipment: scenario.project?.equipment, process: scenario.project?.process });
   // 評価では、設定したLLMの接続先へ文字起こしを送ることを許可する。
-  if (config.llmUrl) store.setProviderPermission(project.id, 'local', new URL(config.llmUrl).origin, 'transcript', true);
+  // 画像入力を使う設定（KI_LLM_VISION=1）では、場面画像と画面録画の画像の送信も許可する。
+  if (config.llmUrl) {
+    const origin = new URL(config.llmUrl).origin;
+    for (const kind of config.llmVision ? ['transcript', 'frame', 'screen-image'] as const : ['transcript'] as const) {
+      store.setProviderPermission(project.id, 'local', origin, kind, true);
+    }
+  }
   if (annotation.dictionary.length) {
     store.setTerms(project.id, 'local', annotation.dictionary.map((term) => ({ spelling: term.spelling, alias: term.alias ?? '', reading: term.reading, approved: true })));
   }
@@ -196,6 +205,8 @@ async function runScenario(config: Config, store: Store, scenario: Scenario, ann
     recognized: recognized ? { id: recognized.id, provider: recognized.provider, segments: recognized.segments } : null,
     citedSegments, evidence: store.evidence(id).map(({ path: _path, ...entry }) => entry), groups: asset.groups,
     items, screenScenarios, exports, approvals, searches,
+    // asset.keyframes は統合後の API が返す。ない場合は場面画像なしとして扱う。
+    keyframes: (asset as { keyframes?: Keyframe[] }).keyframes ?? [],
   };
 }
 
@@ -267,11 +278,11 @@ async function scoreRun(runId: string) {
     '- モード: ' + meta.mode + ' / モデル設定: ' + (meta.profile ?? 'なし') + ' / コミット: ' + meta.git.commit + (meta.git.dirty ? '（未コミットの変更あり）' : '') + (meta.note ? ' / ' + meta.note : ''),
     '- 比較対象: ' + (previous ?? 'なし') + (previous ? '（今の正解と判定で採点し直して比較）' : ''), '',
     ...(failures.length ? ['実行に失敗したシナリオ:', '', ...failures.map((failure) => '- ' + failure), ''] : []),
-    '| シナリオ | 正解 | ジョブ | 処理(秒) | CER | 用語 | 場面 | 場面@3 | 知識の再現 | 知識の精度 | 未判定 | 違反 | 引用なし | 弱い根拠 | 検索 | 出力失敗 | 承認失敗 |',
-    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+    '| シナリオ | 正解 | ジョブ | 処理(秒) | CER | 用語 | 場面 | 場面@3 | 場面+KF | 知識の再現 | 画面だけの再現 | 知識の精度 | 未判定 | 違反 | 引用なし | 弱い根拠 | 検索 | 出力失敗 | 承認失敗 |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...scores.map((score) => '| ' + [score.scenario, score.annotated ? '済' : '未', score.health.job, score.health.workerSeconds.toFixed(0),
       ratio(score.asr.cer), ratio(score.asr.termRecall), ratio(score.evidence.momentRecall), ratio(score.evidence.momentRecallAt3),
-      ratio(score.knowledge.recall), ratio(score.knowledge.precision), score.knowledge.labels.pending, score.knowledge.violations.length,
+      ratio(score.evidence.momentRecallWithKeyframes), ratio(score.knowledge.recall), ratio(score.knowledge.visualOnlyRecall), ratio(score.knowledge.precision), score.knowledge.labels.pending, score.knowledge.violations.length,
       score.knowledge.uncitedSpeechClaims, score.knowledge.weakSupportClaims + '/' + score.knowledge.claims, ratio(score.search.found),
       score.health.failedExports.join(',') || '0', score.health.failedApprovals + '/' + score.knowledge.generated].join(' | ') + ' |'),
     '',
@@ -280,6 +291,16 @@ async function scoreRun(runId: string) {
     lines.push('## ' + score.scenario, '');
     lines.push('- 発話 ' + score.health.segments + '件、画像 ' + score.evidence.images + '枚（' + (score.evidence.imagesPerMinute ?? 0).toFixed(1) + '枚/分）、知識 ' +
       score.knowledge.generated + '件 ' + JSON.stringify(score.knowledge.byKind) + '、処理は実時間の ' + (score.health.realtimeFactor ?? 0).toFixed(2) + ' 倍');
+    lines.push('- 画像を引用した記述 ' + score.knowledge.visualClaims + '件のうち「推定」「未確認」 ' + score.knowledge.visualClaimsDowngraded + '件、映像の記述が引用した画像の場面適合率 ' +
+      ratio(score.evidence.keyframeMomentPrecision) + '（' + score.evidence.citedVisualImages + '枚）' +
+      (score.evidence.keyframes != null ? '、場面画像 ' + score.evidence.keyframes + '枚（' + (score.evidence.keyframesPerMinute ?? 0).toFixed(1) + '枚/分）' : '、場面画像の記録なし'));
+    if (score.knowledge.visualOnly) {
+      lines.push('- 画面だけの知識 ' + score.knowledge.visualOnly + '件の再現 ' + ratio(score.knowledge.visualOnlyRecall) +
+        (score.knowledge.visualOnlyMissing.length ? '（再現できない: ' + score.knowledge.visualOnlyMissing.join('、') + '）' : ''));
+    }
+    const stageSeconds = (value: number | null) => value == null ? '—' : value.toFixed(0) + '秒';
+    lines.push('- 工程 visual ' + stageSeconds(score.health.visualSeconds) + '、knowledge ' + stageSeconds(score.health.knowledgeSeconds) +
+      '、送った画像 ' + (score.health.imagesSent ?? '—') + '枚、入力トークン ' + (score.health.inputTokens ?? '—'));
     if (score.recognition) {
       lines.push('- LLM補正: ' + score.corrected + '発話を変更。補正前 CER ' + ratio(score.recognition.cer) + ' → 補正後 ' + ratio(score.asr.cer) +
         '、用語 ' + ratio(score.recognition.termRecall) + ' → ' + ratio(score.asr.termRecall) + '（差分は corrections.txt）');
@@ -306,6 +327,38 @@ async function scoreRun(runId: string) {
   }
   await writeFile(join(directory, 'report.md'), lines.join('\n'));
   process.stdout.write(lines.join('\n') + '\n' + join(directory, 'report.md') + '\n');
+}
+
+/** 同じ条件の複数回の実行から、シナリオと指標ごとの最悪の値を出す（受け入れは3回の最小値で判定する）。 */
+async function summarize(runIds: string[]) {
+  if (!runIds.length) throw new Error('使い方: pnpm eval summarize RUN_ID...');
+  const manifest = await loadManifest();
+  const metas = new Map<string, { mode?: string; profile?: string; scenarios?: string[] }>();
+  for (const runId of runIds) {
+    const metaFile = join(where.runs, runId, 'run.json');
+    if (!existsSync(metaFile)) throw new Error('実行がありません: ' + runId);
+    metas.set(runId, JSON.parse(await readFile(metaFile, 'utf8')) as { mode?: string; profile?: string; scenarios?: string[] });
+  }
+  const conditions = new Set(Array.from(metas.values()).map((meta) => (meta.mode ?? '?') + '/' + (meta.profile ?? 'なし')));
+  const lines = ['# まとめ ' + runIds.length + '回', '', ...runIds.map((runId) => '- ' + runId + '（' + (metas.get(runId)?.mode ?? '?') + ' / ' + (metas.get(runId)?.profile ?? 'なし') + '）')];
+  if (conditions.size > 1) lines.push('', '注意: モードまたはモデル設定が揃っていません（' + Array.from(conditions).join('、') + '）。');
+  lines.push('', '各値は、大きいほど良い指標は最小値、小さいほど良い指標は最大値（最悪の値）。（）内は実行ごとの値。', '');
+  const scenarioIds = Array.from(new Set(Array.from(metas.values()).flatMap((meta) => meta.scenarios ?? [])));
+  for (const scenarioId of scenarioIds) {
+    const scenario = manifest.scenarios.find((entry) => entry.id === scenarioId);
+    if (!scenario) continue;
+    const perRun = await Promise.all(runIds.map(async (runId) => { const score = await rescore(runId, scenario); return score ? summary(score) : null; }));
+    const present = perRun.filter((entry): entry is Record<string, number | null> => !!entry);
+    if (!present.length) continue;
+    lines.push('## ' + scenarioId + '（' + present.length + '/' + runIds.length + '回分）', '', '| 指標 | 最悪の値 | 実行ごと |', '| --- | ---: | --- |');
+    for (const metric of Object.keys(present[0])) {
+      const show = (value: number | null | undefined) => value == null ? '—' : ratioMetrics.has(metric) ? ratio(value) : String(Math.round(value * 100) / 100);
+      const values = perRun.map((entry) => entry?.[metric] ?? null);
+      lines.push('| ' + [metric, show(worstOf(metric, values)), values.map(show).join(' / ')].join(' | ') + ' |');
+    }
+    lines.push('');
+  }
+  process.stdout.write(lines.join('\n') + '\n');
 }
 
 async function runAll() {
@@ -389,7 +442,8 @@ try {
   if (command === 'prepare') await prepare();
   else if (command === 'run') await runAll();
   else if (command === 'score') await scoreRun(positionals[0] ?? await latestRun());
-  else process.stdout.write('使い方: pnpm eval prepare | run [--mode Fast] [--profile 名前] [--only a,b] [--split tune|holdout|all] [--note 説明] | score [RUN_ID]\n評価の場所: ' + root + '\n');
+  else if (command === 'summarize') await summarize(positionals);
+  else process.stdout.write('使い方: pnpm eval prepare | run [--mode Fast] [--profile 名前] [--only a,b] [--split tune|holdout|all] [--note 説明] | score [RUN_ID] | summarize RUN_ID...\n評価の場所: ' + root + '\n');
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : String(error)) + '\n');
   process.exitCode = 1;

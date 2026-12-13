@@ -160,6 +160,13 @@ export class Transcripts extends Domain {
       this.s.assets.setGroups(assetId, asset.groups.map((group) => ({
         ...group, evidenceIds: group.evidenceIds.filter((candidate) => candidate !== id),
       })));
+      // 人が外した場面画像は、再解析で同じフレームから作り直さない（docs/keyframe-vision-plan.md「保存」）。
+      const removed = asset.keyframes.filter((keyframe) => keyframe.evidenceId === id);
+      if (removed.length) {
+        this.s.assets.setKeyframes(assetId, asset.keyframes.filter((keyframe) => keyframe.evidenceId !== id));
+        this.s.assets.setKeyframeExclusions(assetId, [...asset.keyframeExclusions,
+          ...removed.map((keyframe) => ({ pts: keyframe.pts, timeUs: keyframe.timeUs }))]);
+      }
       this.audit(asset.projectId, actor, 'evidence.detach', id);
       return evidence;
     });

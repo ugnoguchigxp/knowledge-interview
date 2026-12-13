@@ -6,6 +6,7 @@ import {
 } from './client.js';
 import { Player, type PlayerControl } from './player.js';
 import { EvidenceReview } from './evidence-review.js';
+import { KeyframeTimeline } from './keyframes.js';
 import { KnowledgeReview } from './knowledge-review.js';
 import { TranscriptReview } from './transcript-review.js';
 import { Documents } from './documents.js';
@@ -100,6 +101,8 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
           setTab('evidence');
           if (evidence) setCandidateGroup('manual');
         }} />}
+        {editable && !textOnly && <KeyframeTimeline detail={detail} time={time} seek={navigate} run={run} refresh={refresh}
+          onKnowledge={(entry) => openKnowledge(entry)} />}
         {editable && <Jobs detail={detail} run={run} refresh={refresh} sync={sync} capabilities={capabilities} />}
         {detail.role === 'owner' && <details className="panel deletion"><summary>素材の削除</summary>
           <p>原本、文字起こし、根拠と知識 {detail.items.length} 件が削除の対象です。出力済みのファイルは配布先で確認してください。</p>

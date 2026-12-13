@@ -107,3 +107,21 @@ export const narrations = {
     save: 'もう一度保存を押します。',
   },
 } satisfies Record<string, Record<string, string>>;
+
+/**
+ * 似たレイアウトの2つのフォーム（顧客の登録・配送先の登録）を往復する。場面画像の試験用:
+ * 画面は「A（空）」「A（氏名を入力）」「B」の3種類（録画の最初の白紙も含めて4種類）で、AとBに戻ったときは再登場になる。
+ */
+export const formRoundTrip = (): ScenarioBody => base('2つのフォームを往復する', '顧客の登録と配送先の登録を行き来する。', [
+  step('open', '顧客の登録を開く', { action: 'navigate', url: literal('/form-a.html') }),
+  step('to-b', '配送先へ進む', { target: button('配送先へ進む'), expect: [{ kind: 'url', text: literal('/form-b.html') }] }),
+  step('to-a', '顧客へ戻る', { target: button('顧客へ戻る'), expect: [{ kind: 'url', text: literal('/form-a.html') }] }),
+  step('name', '氏名を入力する', { action: 'fill', target: { label: '氏名' }, value: literal('山田太郎') }),
+  step('to-b-again', '配送先へ進む（2回目）', { target: button('配送先へ進む'), expect: [{ kind: 'url', text: literal('/form-b.html') }] }),
+]);
+
+/** 画面に収まらない手順書の下にあるボタンを押す。押す前にスクロールが起きる（スクロールだけの状態の試験用）。 */
+export const longPage = (): ScenarioBody => base('長い手順書を確認する', '下までスクロールして確認ボタンを押す。', [
+  step('open', '手順書を開く', { action: 'navigate', url: literal('/long.html') }),
+  step('confirm', '確認する', { target: button('確認する'), expect: [{ kind: 'text', text: literal('確認しました') }] }),
+]);

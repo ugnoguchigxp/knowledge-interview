@@ -269,8 +269,21 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     store.setRetention(req.params.project, actor(req), req.body.days);
     return { days: req.body.days };
   });
-  app.get<{ Params: { project: string } }>('/api/projects/:project/assets', async (req) =>
-    store.listAssets(req.params.project, actor(req)).map(publicAsset));
+  /** 承認済みの知識が引用した根拠の ID。閲覧者にはこれだけを見せる。 */
+  const approvedEvidence = (assetId: string) => new Set(store.publicItems(assetId).flatMap((item) =>
+    item.revision.body.claims.flatMap((claim) => claim.evidenceIds)));
+  /** 閲覧者向けの場面画像: 承認済みの知識が引用したものだけ。読み取りの文字と除外の記録は返さない。 */
+  const viewerKeyframes = (asset: Asset, approved: ReadonlySet<string>) => ({
+    keyframes: asset.keyframes.filter((keyframe) => approved.has(keyframe.evidenceId))
+      .map(({ ocr: _ocr, description: _description, ...keyframe }) => keyframe),
+    keyframeExclusions: [],
+  });
+  app.get<{ Params: { project: string } }>('/api/projects/:project/assets', async (req) => {
+    const user = actor(req);
+    const assets = store.listAssets(req.params.project, user);
+    if (store.access(req.params.project, user) !== 'viewer') return assets.map(publicAsset);
+    return assets.map((asset) => publicAsset({ ...asset, groups: [], ...viewerKeyframes(asset, approvedEvidence(asset.id)) }));
+  });
   app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind } }>('/api/projects/:project/assets', {
     schema: { querystring: Type.Object({
       mode: Type.Optional(modeSchema), consent: Type.Literal('yes'), capture: Type.Optional(Type.Enum(captureKinds)),
@@ -300,8 +313,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const user = actor(req);
     const asset = store.assetFor(req.params.asset, user);
     const role = store.access(asset.projectId, user);
-    const approved = role === 'viewer' ? new Set(store.publicItems(asset.id).flatMap((item) =>
-      item.revision.body.claims.flatMap((claim) => claim.evidenceIds))) : undefined;
+    const approved = role === 'viewer' ? approvedEvidence(asset.id) : undefined;
     const items = role === 'viewer' ? store.publicItems(asset.id).map((item) => ({
       id: item.id, assetId: asset.id, draftId: item.revision.id, publishedId: item.revision.id,
       status: 'approved', origin: 'human', draft: { ...item.revision, body: { ...item.revision.body, related: [] } },
@@ -321,7 +333,9 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     }
     const layout = store.layout(asset.id);
     return {
-      asset: publicAsset(role === 'viewer' ? { ...asset, prepared: null, transcriptId: null, groups: [] } : asset), role,
+      // 閲覧者には、承認済みの知識が引用した場面画像だけを見せる。除外の記録は編集者にだけ返す。
+      asset: publicAsset(role === 'viewer' ? { ...asset, prepared: null, transcriptId: null, groups: [],
+        ...viewerKeyframes(asset, approved ?? new Set()) } : asset), role,
       jobs: role === 'viewer' ? [] : store.jobs(asset.id),
       stages: role === 'viewer' ? [] : store.stageRuns(asset.id),
       transcripts: role === 'viewer' ? transcript.filter((entry) => quotes.has(entry.id)).map((entry) => ({

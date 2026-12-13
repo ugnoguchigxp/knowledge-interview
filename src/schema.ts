@@ -179,11 +179,20 @@ function sessions(db: Database.Database) {
   `);
 }
 
+/** 版5: 場面画像（docs/keyframe-vision-plan.md）。人が外した場面画像の記録も持つ。 */
+function keyframes(db: Database.Database) {
+  db.exec(`
+    ALTER TABLE assets ADD COLUMN keyframes TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE assets ADD COLUMN keyframe_exclusions TEXT NOT NULL DEFAULT '[]';
+  `);
+}
+
 export const migrations: readonly { version: number; up: (db: Database.Database) => void }[] = [
   { version: 1, up: (db) => { db.exec(baselineSchema); } },
   { version: 2, up: screenOperation },
   { version: 3, up: presentations },
   { version: 4, up: sessions },
+  { version: 5, up: keyframes },
 ];
 export const latestVersion = migrations.at(-1)!.version;
 

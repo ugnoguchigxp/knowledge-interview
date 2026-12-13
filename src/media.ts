@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { Problem, type Config } from './config.js';
 import type { MediaInfo } from './contracts.js';
+import { KEYFRAME_METRICS } from './keyframe-tuning.js';
 import { run } from './process.js';
 
 const demuxers: Readonly<Record<string, string>> = {
@@ -197,7 +198,44 @@ export type FrameSample = {
   quality: number;
   change: number;
   fingerprint?: string;
+  /** 全画素の平均差分（0〜1）。直前のサンプルがなければ 0。sampleFrames は必ず埋める（手組みの値では省ける）。 */
+  global?: number;
+  /** 4×6の24区画のうち最大の平均差分（0〜1）。直前のサンプルがなければ 0。 */
+  tileMax?: number;
+  /** 9×8のブロック平均から作る64ビットの知覚ハッシュ（16進16文字）。 */
+  dhash?: string;
+  /** 文字の多さ（0〜1）。区画ごとの水平エッジ密度の上位値。 */
+  textness?: number;
+  /** 96×54のグレースケール画素（重複除去の直接差分用）。1時間・2fpsで約37MBをジョブ中だけ保持する。 */
+  pixels?: Uint8Array;
 };
+
+type FrameMetrics = Required<Omit<FrameSample, 'pts' | 'timeBase' | 'timeUs'>>;
+
+/** 9×8ブロックの平均輝度から、隣り合うブロックの大小で64ビットのハッシュを作る。 */
+function differenceHash(frame: Uint8Array, width: number, height: number): string {
+  const means: number[][] = [];
+  for (let row = 0; row < KEYFRAME_METRICS.dhashRows; row++) {
+    const y0 = Math.floor(row * height / KEYFRAME_METRICS.dhashRows);
+    const y1 = Math.floor((row + 1) * height / KEYFRAME_METRICS.dhashRows);
+    const line: number[] = [];
+    for (let col = 0; col < KEYFRAME_METRICS.dhashColumns; col++) {
+      const x0 = Math.floor(col * width / KEYFRAME_METRICS.dhashColumns);
+      const x1 = Math.floor((col + 1) * width / KEYFRAME_METRICS.dhashColumns);
+      let sum = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) sum += frame[y * width + x];
+      line.push(sum / ((x1 - x0) * (y1 - y0)));
+    }
+    means.push(line);
+  }
+  let bits = 0n;
+  for (let row = 0; row < KEYFRAME_METRICS.dhashRows; row++) {
+    for (let col = 0; col < KEYFRAME_METRICS.dhashColumns - 1; col++) {
+      bits = bits << 1n | (means[row][col] > means[row][col + 1] ? 1n : 0n);
+    }
+  }
+  return bits.toString(16).padStart(16, '0');
+}
 
 export async function sampleFrames(
   config: Config, original: string, info: MediaInfo, signal?: AbortSignal, stepSeconds = 0.5,
@@ -207,7 +245,7 @@ export async function sampleFrames(
   const width = 96;
   const height = 54;
   const frameSize = width * height;
-  const metrics: Pick<FrameSample, 'quality' | 'change' | 'fingerprint'>[] = [];
+  const metrics: FrameMetrics[] = [];
   const stamps: { pts: string; timeBase: string }[] = [];
   let pending = Buffer.alloc(0);
   let previous: Buffer | undefined;
@@ -240,12 +278,17 @@ export async function sampleFrames(
         let visible = 0;
         let global = 0;
         const tiles = Array<number>(24).fill(0);
+        const strong = Array<number>(24).fill(0);
         for (let y = 0; y < height; y++) {
           for (let x = 0; x < width; x++) {
             const i = y * width + x;
             const luma = frame[i];
             if (luma > 14 && luma < 242) visible++;
-            if (x > 0) edges += Math.abs(luma - frame[i - 1]);
+            if (x > 0) {
+              const edge = Math.abs(luma - frame[i - 1]);
+              edges += edge;
+              if (edge >= KEYFRAME_METRICS.textEdgeLuma) strong[Math.floor(y / 9) * 4 + Math.floor(x / 24)]++;
+            }
             if (previous) {
               const delta = Math.abs(luma - previous[i]);
               tiles[Math.floor(y / 9) * 4 + Math.floor(x / 24)] += delta;
@@ -255,8 +298,16 @@ export async function sampleFrames(
         }
         const quality = Math.min(1, edges / frameSize / 26) * 0.7 + visible / frameSize * 0.3;
         const change = Math.max(0, Math.max(...tiles) / (24 * 9) / 255 - global / frameSize / 255 * 0.65);
-        metrics.push({ quality, change, fingerprint: createHash('sha256').update(frame).digest('hex').slice(0, 16) });
-        previous = Buffer.from(frame);
+        const copy = Buffer.from(frame);
+        const densities = strong.map((count) => count / (24 * 9)).sort((a, b) => b - a);
+        const textness = Math.min(1, densities.slice(0, KEYFRAME_METRICS.textTopTiles).reduce((a, b) => a + b, 0)
+          / KEYFRAME_METRICS.textTopTiles / KEYFRAME_METRICS.textDensitySaturation);
+        metrics.push({
+          quality, change, fingerprint: createHash('sha256').update(frame).digest('hex').slice(0, 16),
+          global: global / frameSize / 255, tileMax: Math.max(...tiles) / (24 * 9) / 255,
+          dhash: differenceHash(frame, width, height), textness, pixels: copy,
+        });
+        previous = copy;
         offset += frameSize;
       }
       pending = pending.subarray(offset);

@@ -70,6 +70,8 @@ export const annotationSchema = Type.Object({
   knowledge: Type.Array(Type.Object({
     id, kind: Type.Enum(kinds), statement: Type.String({ minLength: 1 }), start: clock, end: clock,
     keywords: Type.Array(Type.String({ minLength: 1 }), { minItems: 1 }),
+    /** 画面にしか現れない知識（ナレーションにない）。既定は false。画面だけの知識の再現の分母になる。 */
+    visualOnly: Type.Optional(Type.Boolean()),
   }, strict)),
   /** 素材にない主張。keywords をすべて含む知識が生成されたら違反として数える。 */
   mustNotClaim: Type.Array(Type.Object({

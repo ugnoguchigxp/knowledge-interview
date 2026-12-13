@@ -56,7 +56,7 @@ test('knowledge inputs skip marker-only utterances and send the text without mar
   }) as unknown as typeof fetch;
   try {
     const config = testConfig('/tmp/unused', { KI_LLM_URL: 'http://127.0.0.1:9/v1', KI_LLM_MODEL: 'm' });
-    assert.deepEqual(await generateKnowledge(config, segments, [], () => undefined), []);
+    assert.deepEqual((await generateKnowledge(config, segments, [], () => undefined)).bodies, []);
     assert.deepEqual(sent, [{ id: 's1', text: '刈刃を確認します' }]);
   } finally {
     globalThis.fetch = original;

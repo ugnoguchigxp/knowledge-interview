@@ -166,6 +166,49 @@ export type CandidateGroup = {
   observations?: string[];
 };
 
+/** 場面画像を選んだ理由（docs/keyframe-vision-plan.md「場面画像の選定」）。 */
+export const keyframeCauses = ['cut', 'overlay', 'gradual', 'fallback', 'state'] as const;
+export type KeyframeCause = (typeof keyframeCauses)[number];
+
+/**
+ * 場面画像。evidenceId は原本から切り出した image 証拠（塗りつぶし前）。
+ * timeUs・appearances は Evidence.startUs と同じ素材の時刻（originUs 基準、マイクロ秒）。
+ */
+export type Keyframe = {
+  evidenceId: string;
+  pts: string;
+  timeUs: number;
+  /** 同じとみなした再登場の時刻（timeUs を含まない、昇順）。 */
+  appearances: number[];
+  cause: KeyframeCause;
+  /** 文字の多さ（0〜1）。 */
+  textness: number;
+  /** 実写の知覚ハッシュ（64ビットの16進16文字）。画面録画では持たない。 */
+  dhash?: string;
+  /** OCRの文字列（保存前に伏字を通す）。 */
+  ocr?: string;
+  /** VLMの説明（保存前に伏字を通す）。 */
+  description?: string;
+};
+
+/** 人が外した場面画像。再解析では pts の±0.5秒を場面画像にしない。 */
+export type KeyframeExclusion = { pts: string; timeUs: number };
+
+/** 知識抽出へ渡す観測。発話に結び付かない画像の観測は segmentId が null。 */
+export type Observation = { segmentId: string | null; evidenceId: string | null; timeUs: number; text: string };
+
+/** マルチモーダルの知識抽出へ渡す画像（送信前の判定と塗りつぶしを済ませたもの）。 */
+export type KnowledgeImage = {
+  /** image 証拠のID。記述の evidenceIds にはこの値が入る。 */
+  evidenceId: string;
+  /** data:image/jpeg;base64,… */
+  dataUrl: string;
+  timeUs: number;
+  appearances: number[];
+  /** 送信直前に読んだOCRの文字列（伏字済み）。OCRを実行できなかった場合は null。 */
+  ocr: string | null;
+};
+
 export type KnowledgeItem = {
   id: string;
   assetId: string;
@@ -213,7 +256,11 @@ export const screenSettingsSchema = Type.Object({
   }, strict), { maxItems: 500 })),
 }, strict);
 
-export const providerKinds = ['audio', 'transcript', 'screen', 'narration'] as const;
+/**
+ * 外部Providerへ送るデータ種別。screen は検証時のARIAスナップショット（テキスト）、
+ * frame は実写の静止画、screen-image は画面録画の画像（docs/keyframe-vision-plan.md）。
+ */
+export const providerKinds = ['audio', 'transcript', 'screen', 'narration', 'frame', 'screen-image'] as const;
 export type ProviderKind = (typeof providerKinds)[number];
 
 /** 生成コードの識別子と環境変数名に使う名前。 */

@@ -6,6 +6,11 @@ import type { Asset } from './types.js';
 import type { ParsedTranscript } from '../transcript-import.js';
 
 export class Meetings extends Domain {
+  /** 素材の話者に結び付いた参加者の全員に学習利用の同意があるか。結び付きがなければ true。 */
+  assetParticipantsConsented(assetId: string): boolean {
+    return !this.one(`SELECT 1 FROM speaker_links l JOIN participants p ON p.id=l.participant_id
+      WHERE l.asset_id=? AND NOT p.consent LIMIT 1`, assetId);
+  }
   meetings(project: string): Meeting[] {
     return this.all('SELECT id FROM assets WHERE project_id=? AND deleted_at IS NULL ORDER BY created_at', project)
       .map((row) => this.meeting(row.id));

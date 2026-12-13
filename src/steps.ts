@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Value } from 'typebox/value';
 import { Problem, type Config } from './config.js';
 import {
-  expectationKinds, expectationSchema, stepSchema, targetCoreSchema, type Expectation, type Mode,
+  expectationKinds, expectationSchema, stepSchema, targetCoreSchema, type Expectation, type Keyframe, type Mode,
   type NavigationEntry, type ProviderKind, type ScenarioBody, type ScreenSettings, type Segment, type Step, type Target,
 } from './contracts.js';
 import { containedPath, extractFrames, ffmpegBase, type FrameSample } from './media.js';
@@ -21,6 +21,8 @@ import {
   SECRET_LAYOUT, TEXT_COMPARE, TYPED_AT_CLICK,
 } from './screen-tuning.js';
 import { cleanUrl, urlAt } from './navigation.js';
+import { extractScreenKeyframes, screenKeyframes } from './screen-keyframes.js';
+import { ocrChunkSize } from './keyframe-reading.js';
 import type { Asset, StoredEvidence } from './store.js';
 
 /** OCRの1行。boxは画像に対する0〜1の [x, y, width, height]。 */
@@ -93,14 +95,17 @@ export type ScreenAnalysisInput = {
   authorize: (origin: string, kind: ProviderKind) => void;
   /** 画像の文字読み取り。省略時は config.python と config.ocrModel のローカルモデル。試験で差し替える。 */
   ocr?: (paths: string[]) => Promise<OcrLine[][]>;
+  /** 区間を指定した再解析。場面画像はこの区間の中だけで選ぶ。 */
+  section?: { startUs: number; endUs: number } | null;
 };
 
 // ---------------------------------------------------------------------------
 // 幾何
 // ---------------------------------------------------------------------------
 
-type NBox = { x: number; y: number; w: number; h: number };
+export type NBox = { x: number; y: number; w: number; h: number };
 const lineBox = (line: OcrLine): NBox => ({ x: line.box[0], y: line.box[1], w: line.box[2], h: line.box[3] });
+const boxesOverlap = (a: NBox, b: NBox) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const meets = (a: NBox, b: NBox, margin = 0) => a.x < b.x + b.w + margin && b.x < a.x + a.w + margin
   && a.y < b.y + b.h + margin && b.y < a.y + a.h + margin;
@@ -146,8 +151,27 @@ function nearestLabel(lines: OcrLine[], region: NBox): OcrLine | null {
   return best?.line ?? null;
 }
 
+/** OCRの応答の行から、文字と矩形（0〜1）が正しいものだけを取り出す。 */
+export function cleanOcrLines(lines: unknown): OcrLine[] {
+  return (Array.isArray(lines) ? lines as OcrLine[] : []).filter((line) => typeof line?.text === 'string' && line.text.trim()
+    && Array.isArray(line.box) && line.box.length === 4 && line.box.every(Number.isFinite))
+    .map((line): OcrLine => ({ ...line, box: tuple({ x: line.box[0], y: line.box[1], w: line.box[2], h: line.box[3] }) }));
+}
+
+/** 登録済みの秘密情報に一致した行（隣り合う2行で一致する場合は両方）の矩形。 */
+export function matchedSecretBoxes(lines: OcrLine[], redactor: Redactor): NBox[] {
+  const paint: NBox[] = [];
+  const hits = lines.map((line) => redactor.contains(line.text).length > 0);
+  lines.forEach((line, k) => {
+    const pair = k + 1 < lines.length && redactor.contains(line.text + lines[k + 1].text).length + redactor.contains(line.text + ' ' + lines[k + 1].text).length > 0;
+    if (hits[k] || pair && !hits[k + 1]) paint.push(lineBox(line));
+    if (pair && !hits[k + 1]) paint.push(lineBox(lines[k + 1]));
+  });
+  return paint;
+}
+
 /** 入力値を読ませてはいけない場所: ●の連続、秘密情報らしいラベルの右または下の値。 */
-function secretValueBoxes(lines: OcrLine[]): NBox[] {
+export function secretValueBoxes(lines: OcrLine[]): NBox[] {
   const boxes: NBox[] = [];
   for (const line of lines) {
     if (looksMaskedText(line.text)) boxes.push(lineBox(line));
@@ -484,7 +508,7 @@ export function parseModelStep(raw: unknown, redactor: Redactor): Pick<Step, 'ac
 // 画像
 // ---------------------------------------------------------------------------
 
-const ffmpegImage = (config: Config, input: string, filter: string, output: string, signal: AbortSignal) =>
+export const ffmpegImage = (config: Config, input: string, filter: string, output: string, signal: AbortSignal) =>
   run(config.ffmpeg, [...ffmpegBase, '-protocol_whitelist', 'file', '-i', input, '-vf', filter,
     '-frames:v', '1', '-update', '1', output], { signal, timeoutMs: IMAGE_COMMAND.timeoutMs });
 
@@ -504,7 +528,7 @@ async function sameSize(path: string, size: { width: number; height: number }) {
   } finally { await handle.close(); }
 }
 
-function boxFilter(boxes: NBox[], width: number, height: number, pad: number) {
+export function boxFilter(boxes: NBox[], width: number, height: number, pad: number) {
   // 塗る領域は件数で打ち切らない（秘密の入力欄が末尾にあっても塗る）。重なりの多い場合は外接矩形にまとめる
   if (boxes.length > SECRET_LAYOUT.maxPaintBoxes) {
     const x0 = Math.min(...boxes.map((b) => b.x)); const y0 = Math.min(...boxes.map((b) => b.y));
@@ -597,7 +621,11 @@ export function addressBarUrl(lines: readonly OcrLine[]): string | null {
   return null;
 }
 
-export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evidence: StoredEvidence[]; body: ScenarioBody }> {
+export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{
+  evidence: StoredEvidence[]; body: ScenarioBody;
+  /** 場面画像。keyframeEvidence はそのために新しく作った画像（手順の画像とは別に返す） */
+  keyframes: Keyframe[]; keyframeEvidence: StoredEvidence[];
+}> {
   const { config, asset, settings, original, segments, mode, directory, prefix, signal, notices, redactor, secretNames, existing } = input;
   const info = asset.info;
   const video = info.video;
@@ -663,15 +691,8 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       try {
         const results = await ocr(flat.map((shot) => containedPath(directory, shot.temp ?? shot.reused!.path)));
         flat.forEach((shot, i) => {
-          const raw = (Array.isArray(results[i]) ? results[i] : []).filter((line) => typeof line?.text === 'string' && line.text.trim()
-            && Array.isArray(line.box) && line.box.length === 4 && line.box.every(Number.isFinite))
-            .map((line): OcrLine => ({ ...line, box: tuple({ x: line.box[0], y: line.box[1], w: line.box[2], h: line.box[3] }) }));
-          const hits = raw.map((line) => redactor.contains(line.text).length > 0);
-          raw.forEach((line, k) => {
-            const pair = k + 1 < raw.length && redactor.contains(line.text + raw[k + 1].text).length + redactor.contains(line.text + ' ' + raw[k + 1].text).length > 0;
-            if (hits[k] || pair && !hits[k + 1]) shot.paint.push(lineBox(line));
-            if (pair && !hits[k + 1]) shot.paint.push(lineBox(raw[k + 1]));
-          });
+          const raw = cleanOcrLines(results[i]);
+          shot.paint.push(...matchedSecretBoxes(raw, redactor));
           shot.paint.push(...secretValueBoxes(raw));
           shot.lines = raw.map((line) => ({ text: redactor.text(line.text).slice(0, 300), box: line.box,
             score: Number.isFinite(line.score) ? line.score : 0 }));
@@ -748,6 +769,69 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
       records.set(shot, record);
       evidence.push(record);
     }
+
+    // --- 場面画像（画面の状態ごとに1枚）。保存の前に、手順の画像と同じ規則で塗りつぶす ---
+    // 秘密情報の入力欄は、入力の後、次に画面全体が切り替わるまでのすべての場面画像で塗る。
+    const secretSpans: { startUs: number; endUs: number; box: NBox }[] = [];
+    for (const [i, draft] of drafts.entries()) {
+      if (draft.step.value?.kind !== 'secret') continue;
+      const next = drafts.slice(i + 1).find(({ step }) => step.action === 'navigate' || !!step.note?.includes('画面全体が切り替わりました'));
+      const margin = SECRET_LAYOUT.paintMargin;
+      const region = draft.context.region;
+      secretSpans.push({ startUs: draft.context.transition.startUs, endUs: next ? next.context.transition.startUs : Number.POSITIVE_INFINITY,
+        box: { x: region.x - margin, y: region.y - margin, w: region.w + 2 * margin, h: region.h + 2 * margin } });
+    }
+    const keyframeText = new Map<string, string>();
+    const selection = screenKeyframes(sample, { durationUs: info.durationUs, perMinute: config.keyframePerMinute, max: config.keyframeMax,
+      section: input.section ?? null, exclusions: asset.keyframeExclusions ?? [] });
+    notices.push(...selection.notices);
+    const scenes = await extractScreenKeyframes({
+      config, original, info, roi: sample.roi, assetId: asset.id, candidates: selection.keyframes, directory, prefix,
+      existing: [...evidence, ...existing], signal,
+      mask: async (images) => {
+        if (hideImages) return images.map(() => false);
+        let lines: OcrLine[][] | null = null;
+        if (ocr) {
+          // 1回の呼び出しが打ち切り時間に収まるよう、20枚ずつ読む。1つでも失敗したら読めなかったものとして扱う。
+          try {
+            const read: OcrLine[][] = [];
+            for (let start = 0; start < images.length; start += ocrChunkSize) {
+              const chunk = images.slice(start, start + ocrChunkSize);
+              const result = await ocr(chunk.map((image) => image.path));
+              if (!Array.isArray(result) || result.length !== chunk.length) throw new Problem(502, '文字読み取りの応答形式が一致しません。');
+              read.push(...result.map(cleanOcrLines));
+            }
+            lines = read;
+          } catch (error) { if (signal.aborted) throw error; }
+        }
+        // 秘密情報があるのに文字を読めなければ保存しない
+        if (!lines && !redactor.empty) return images.map(() => false);
+        for (const [index, image] of images.entries()) {
+          const raw = lines?.[index] ?? [];
+          const paint = [...matchedSecretBoxes(raw, redactor), ...secretValueBoxes(raw),
+            ...secretSpans.filter((span) => image.timeUs >= span.startUs && image.timeUs < span.endUs).map((span) => span.box)];
+          const filter = boxFilter(paint, imageSize.width, imageSize.height, SECRET_LAYOUT.paintPadPx);
+          if (filter) {
+            const painted = image.path + '.paint.png';
+            temporary.push(painted);
+            await ffmpegImage(config, image.path, filter, painted, signal);
+            await rename(painted, image.path);
+          }
+          const masked = new Set(paint.length ? raw.filter((line) => paint.some((box) => boxesOverlap(lineBox(line), box))) : []);
+          const text = raw.filter((line) => !masked.has(line)).map((line) => line.text).join(' ');
+          if (lines) keyframeText.set(image.path, redactor.text(text).slice(0, 500));
+        }
+        return images.map(() => true);
+      },
+    });
+    notices.push(...scenes.notices);
+    const keyframeEvidence = scenes.evidence;
+    const pathOf = new Map([...existing, ...evidence, ...keyframeEvidence].map((entry) => [entry.id, containedPath(directory, entry.path)]));
+    const keyframes: Keyframe[] = scenes.keyframes.map((keyframe) => {
+      const text = keyframeText.get(pathOf.get(keyframe.evidenceId) ?? '');
+      const before = (asset.keyframes ?? []).find((entry) => entry.evidenceId === keyframe.evidenceId);
+      return { ...keyframe, ...(text !== undefined ? { ocr: text } : before?.ocr ? { ocr: before.ocr } : {}) };
+    });
 
     // --- モデルによる推定（秘密情報の入力は規則だけで扱う） ---
     const modelSteps = new Map<number, NonNullable<ReturnType<typeof parseModelStep>>>();
@@ -917,7 +1001,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{ evide
     const unconfirmed = steps.filter((step) => step.source === '未確認').length;
     if (unconfirmed) questions.push('録画や画面の文字から裏付けを確認できなかった手順が ' + unconfirmed + ' 件あります。内容を確認してください。');
     return {
-      evidence,
+      evidence, keyframes, keyframeEvidence,
       body: {
         title: (asset.name + ' の操作').slice(0, 160),
         description: '画面録画「' + asset.name.slice(0, 100) + '」から推定した操作手順の下書きです。実行前に内容を確認してください。',

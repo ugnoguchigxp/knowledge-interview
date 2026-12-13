@@ -11,6 +11,13 @@ export class Problem extends Error {
 
 export type Config = ReturnType<typeof configuration>;
 
+function positive(value: string | undefined, fallback: number, name: string) {
+  if (value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(name + ' には正の数を指定してください。');
+  return parsed;
+}
+
 export function configuration(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = resolve(env.KI_DATA_DIR || '.ki');
   const maxUploadBytes = Number(env.KI_MAX_UPLOAD_BYTES || 8 * 1024 ** 3);
@@ -84,6 +91,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     llmTemperature: temperature === 'none' ? null : temperature !== undefined ? Number(temperature) : 0,
     /** 文字起こしの文脈補正に使うモデル。指定したときだけ補正する（KI_TRANSCRIPT_CORRECTION=0 で止める）。 */
     correctionModel: env.KI_TRANSCRIPT_CORRECTION === '0' || !env.KI_LLM_URL ? undefined : env.KI_CORRECTION_MODEL || undefined,
+    /** KI_LLM_MODEL が画像入力に対応する（KI_LLM_VISION=1）。場面画像を知識抽出に直接渡す（docs/keyframe-vision-plan.md）。 */
+    llmVision: env.KI_LLM_VISION === '1' || env.KI_LLM_VISION === 'true',
+    /** 場面画像の上限。1分あたりの枚数×長さを、最小20枚・最大 KI_KEYFRAME_MAX（既定240）に収める。 */
+    keyframePerMinute: positive(env.KI_KEYFRAME_PER_MINUTE, 4, 'KI_KEYFRAME_PER_MINUTE'),
+    keyframeMax: positive(env.KI_KEYFRAME_MAX, 240, 'KI_KEYFRAME_MAX'),
     knowledgeModel: env.KI_KNOWLEDGE_MODEL,
     knowledgeMlx: env.KI_KNOWLEDGE_RUNTIME === 'mlx',
     providerKey: env.KI_PROVIDER_KEY,

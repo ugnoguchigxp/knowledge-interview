@@ -1,5 +1,5 @@
 import type {
-  CandidateGroup, CaptureKind, Evidence, Job, KnowledgeBody, MediaInfo, ProjectInput, Role, ScreenSettings,
+  CandidateGroup, CaptureKind, Evidence, Job, Keyframe, KeyframeExclusion, KnowledgeBody, MediaInfo, ProjectInput, Role, ScreenSettings,
 } from '../contracts.js';
 import type { PreparedMedia } from '../media.js';
 
@@ -11,6 +11,7 @@ export type Asset = {
   info: MediaInfo; prepared: PreparedMedia | null; transcriptId: string | null;
   groups: CandidateGroup[]; createdAt: string; deleted: boolean;
   capture: CaptureKind; screen: ScreenSettings;
+  keyframes: Keyframe[]; keyframeExclusions: KeyframeExclusion[];
 };
 export type StoredEvidence = Evidence & { path: string };
 export type ClaimedJob = Job & { token: string };

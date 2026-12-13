@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
-  CandidateGroup, CaptureKind, DocumentLayout, Evidence, Job, KnowledgeItem, MediaInfo, ProjectInput, Role, ScreenSettings,
+  CandidateGroup, CaptureKind, DocumentLayout, Evidence, Job, Keyframe, KnowledgeItem, MediaInfo, ProjectInput, Role, ScreenSettings,
   StageRun, Transcript,
 } from '../../src/contracts.js';
 
@@ -16,6 +16,8 @@ export type Asset = {
   id: string; projectId: string; name: string; sha256: string; size: number; createdAt: string; info: MediaInfo;
   playbackReady: boolean; playbackOffsetUs: number; transcriptId: string | null; groups: CandidateGroup[];
   capture?: CaptureKind; screen?: ScreenSettings;
+  /** 場面画像（時刻順とは限らない）。古いサーバーでは持たない。 */
+  keyframes?: Keyframe[];
 };
 export type Detail = {
   asset: Asset; role: Role; jobs: Job[]; transcripts: Transcript[]; evidence: Evidence[]; items: KnowledgeItem[];

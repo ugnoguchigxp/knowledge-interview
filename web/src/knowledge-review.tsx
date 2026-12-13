@@ -4,6 +4,7 @@ import {
   assetUrl, canEdit, canReview, clock, dateLabel, request, send, useRemote, type Detail, type Hit, type Run,
 } from './client.js';
 import { EvidenceMedia } from './evidence-review.js';
+import { Appearances } from './keyframes.js';
 
 const kinds: KnowledgeBody['kind'][] = [
   '手順', '判断基準', 'トラブルシューティング', '注意', '例外', '設定値',
@@ -33,6 +34,7 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
     || (filter === 'safety' && ['安全', '注意', '設定値'].includes(value.draft.body.kind))
     || (filter === 'questions' && value.draft.body.questions.length));
   const endpoint = assetUrl(detail.asset.id) + '/knowledge';
+  const keyframes = new Map((detail.asset.keyframes ?? []).map((keyframe) => [keyframe.evidenceId, keyframe]));
 
   useEffect(() => {
     if (!draft) return;
@@ -160,10 +162,15 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
           return segment && <blockquote key={id}><button type="button" className="time-link" onClick={() => seek(segment.startUs)}>{clock(segment.startUs, true)}</button>
             {segment.text}</blockquote>;
         })}
-        <div className="claim-media">{claim.evidenceIds.map((id) => {
+        {(claim.source === '推定' || claim.source === '未確認') && <ClaimReason source={claim.source} questions={item.draft.body.questions} />}
+        {claim.source === '映像' && <p className="visual-note"><strong>引用した画像</strong>
+          <span className="muted"> {claim.evidenceIds.length} 枚。原本で画面を確認してから承認してください。</span></p>}
+        <div className={'claim-media' + (claim.source === '映像' ? ' visual' : '')}>{claim.evidenceIds.map((id) => {
           const evidence = detail.evidence.find((entry) => entry.id === id);
+          const keyframe = keyframes.get(id);
           return evidence && <figure key={id}><EvidenceMedia entry={evidence} />
-            <figcaption><button type="button" className="time-link" onClick={() => seek(evidence.startUs)}>{clock(evidence.startUs, true)}</button> {evidence.reason}</figcaption></figure>;
+            <figcaption><button type="button" className="time-link" onClick={() => seek(evidence.startUs)}>{clock(evidence.startUs, true)}</button> {evidence.reason}
+              {keyframe && <Appearances times={keyframe.appearances} seek={seek} />}</figcaption></figure>;
         })}</div>
       </div>)}
       {item.draft.body.questions.length > 0 && <div className="questions"><h4>確認待ちの質問</h4>
@@ -179,6 +186,16 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
       </div>}
     </article>}
   </section>;
+}
+
+function ClaimReason({ source, questions }: { source: Claim['source']; questions: string[] }) {
+  return <div className="claim-reason" role="note" aria-label={source + 'の理由'}>
+    <strong>{source}の記述です。{source === '推定' ? '承認には人の確認が必要です。' : '根拠を確認できていません。'}</strong>
+    {questions.length > 0 ? <ul>{questions.map((question, i) =>
+      // biome-ignore lint/suspicious/noArrayIndexKey: 質問は文字列のみで ID を持たず、読み取り専用で並べ替えない
+      <li key={i}>{question}</li>)}</ul>
+      : <p>理由は記録されていません。原本で確認してください。</p>}
+  </div>;
 }
 
 function ClaimEditor({ claim, segments, evidence, seek, onChange, remove }: {
