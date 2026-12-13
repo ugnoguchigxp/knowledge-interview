@@ -34,6 +34,15 @@ export class Search extends Domain {
       AND (? IS NULL OR a.project_id=?) ORDER BY a.created_at DESC LIMIT ?`, actor, project ?? null, project ?? null, limit)
       .map((r) => this.searchHit(r));
   }
+  /** 渡した版のうち、今も公開中で actor が閲覧できるものの id。件数によらず、資料の新しさで切り捨てない。 */
+  published(actor: string, revisionIds: string[], project?: string): Set<string> {
+    if (!revisionIds.length) return new Set();
+    const rows = this.all(`SELECT i.published_id FROM items i JOIN assets a ON a.id=i.asset_id
+      JOIN members m ON m.project_id=a.project_id WHERE m.actor=? AND a.deleted_at IS NULL
+      AND (? IS NULL OR a.project_id=?) AND i.published_id IN (SELECT value FROM json_each(?))`,
+    actor, project ?? null, project ?? null, JSON.stringify(revisionIds));
+    return new Set(rows.map((r) => r.published_id as string));
+  }
   reference(id: string, actor: string): SearchHit {
     const item = this.s.knowledge.item(id);
     const asset = this.s.assets.assetFor(item.assetId, actor);

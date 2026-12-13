@@ -1,5 +1,7 @@
 # ライセンス台帳
 
+Knowledge Interview 本体のソースコードは [MIT License](../LICENSE) です。以下の依存物・モデルはそれぞれのライセンスに従います。
+
 利用した配布元と、配布物に同梱するかどうかを記録します。依存ライブラリの解決結果と版は `pnpm-lock.yaml`、macOS向けPythonの解決結果は `models/requirements-macos-arm64.lock` にあります。
 
 ## アプリと推論ランタイム

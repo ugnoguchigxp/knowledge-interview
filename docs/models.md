@@ -27,7 +27,7 @@ Python推論は取得済みの公開重みをオフラインで使います。Py
 | 文字起こしの補正 | `KI_LLM_URL` と `KI_CORRECTION_MODEL` を指定すると、音声認識の直後に、全文の文脈とプロジェクトの説明・承認済み用語を手がかりにLLMが誤変換を直し、「LLM補正」の版を作ります（`KI_TRANSCRIPT_CORRECTION=0` で止めます）。発話・説明・用語は伏字を通してから送ります。数値やその隣（単位）の変更、否定・非音声表記の増減、反対の意味の語への置き換え（開/閉、高/低、以上/以下など）、1か所10文字を超える差し込み、大きすぎる書き換え、1000文字を超える発話の修正は採りません。今回の音声認識の版が採用中のときだけ補正して採用し、人が採用した版があれば補正を省きます。同じ置き換えが2回以上あれば未承認の用語候補（誤認識を別名）に加えます。直した発話の語句時刻は外します。プロジェクトで `transcript` の外部送信の許可が必要です。 |
 | 知識抽出 | `KI_LLM_URL` と `KI_LLM_MODEL` はOpenAI互換のテキスト生成。`KI_KNOWLEDGE_MODEL` はTransformersのローカル生成。MacでMLX版を使う場合は別のPythonに `mlx-vlm==0.8.4` を導入し、`KI_MLX_PYTHON` と `KI_KNOWLEDGE_RUNTIME=mlx` を設定します。 |
 | LLMの接続 | 鍵は `KI_LLM_KEY`（未指定なら `KI_PROVIDER_KEY`）。接続先が `https://api.openai.com` のときに限り `OPENAI_API_KEY`（または `OPEN_AI_API_KEY`）も使います。`KI_LLM_TEMPERATURE` は数値（既定0）か `none`。推論モデルが temperature を400で拒んだときは、指定なしで1回だけ送り直します。 |
-| 意味検索 | `KI_EMBEDDING_MODEL` にRuri、`KI_RERANKER_MODEL` に対応するCrossEncoderを指定。 |
+| 意味検索 | `KI_EMBEDDING_MODEL` にRuri、`KI_RERANKER_MODEL` に対応するCrossEncoderを指定。順位付けの候補は、語句検索の一致（最大30件）と新しい資料の承認済み知識を合わせた最大80件です。語句が一致しない古い知識は候補に入りません。全件を対象にするには埋め込みの永続化とベクトル索引が必要です（未実装）。 |
 | 処理条件 | `KI_MODEL_DEVICE` は `cpu`、`mps`、`cuda` の明示指定。`KI_FFMPEG`、`KI_FFPROBE`、`KI_CHROMIUM` は実行ファイルの指定。 |
 
 Qwen3 Forced Alignerを追加する場合は同じPythonに `uv pip install --python .ki/temporal-venv/bin/python --constraint models/requirements-macos-arm64.lock qwen-asr==0.0.6` で依存を入れます。`models/download.py align` が表示したパスを `KI_ALIGNMENT_MODEL` に設定すると、高精度モードまたは語句時刻照合で使えます。

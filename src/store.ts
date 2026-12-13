@@ -131,6 +131,9 @@ export class Store {
 
   search(actor: string, query: string, project?: string, limit = 30): SearchHit[] { return this.r.search.search(actor, query, project, limit); }
   searchable(actor: string, project?: string, limit = 150): SearchHit[] { return this.r.search.searchable(actor, project, limit); }
+  published(actor: string, revisionIds: string[], project?: string): Set<string> {
+    return this.r.search.published(actor, revisionIds, project);
+  }
   reference(id: string, actor: string): SearchHit { return this.r.search.reference(id, actor); }
   suggestions(id: string, actor: string) { return this.r.search.suggestions(id, actor); }
 

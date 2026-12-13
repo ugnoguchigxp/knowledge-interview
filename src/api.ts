@@ -30,6 +30,8 @@ import type { Asset, SearchHit, Store, StoredEvidence, Term } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 
 const strict = { additionalProperties: false };
+/** 意味検索で順位付けする候補の上限。 */
+const semanticCandidates = 80;
 const stringId = Type.String({ minLength: 1, maxLength: 100 });
 const modeSchema = Type.Union(modes.map((m) => Type.Literal(m)));
 const roleSchema = Type.Union(roles.map((role) => Type.Literal(role)));
@@ -575,7 +577,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     if (semantic !== 'yes' || !config.python || !(config.embeddingModel || config.rerankerModel)) {
       return { hits: lexical, method: 'キーワード' };
     }
-    const candidates = [...new Map([...lexical, ...store.searchable(user, project)].map((hit) => [hit.id, hit])).values()].slice(0, 80);
+    // 候補は語句検索の一致（最大30件）を必ず含め、残りを新しい資料の承認済み知識で埋める。
+    // 全件を対象にした意味検索には、埋め込みの永続化とベクトル索引が要る。
+    const candidates = [...new Map([...lexical, ...store.searchable(user, project, semanticCandidates)]
+      .map((hit) => [hit.id, hit])).values()].slice(0, semanticCandidates);
     if (!candidates.length) return { hits: [], method: 'キーワード' };
     try {
       const signal = AbortSignal.timeout(75_000);
@@ -588,7 +593,8 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       };
       const shortlist = config.embeddingModel ? await rank(candidates, 'embed', config.embeddingModel) : candidates;
       const ranked = config.rerankerModel ? await rank(shortlist.slice(0, 30), 'rerank', config.rerankerModel) : shortlist;
-      const current = new Set(store.searchable(user, project, 250).map((hit) => hit.revisionId));
+      // 順位付けの間に承認が取り消された版を除く。資料の新しさで絞らず、候補の版をそのまま照会する。
+      const current = store.published(user, ranked.map((hit) => hit.revisionId), project);
       return { method: '意味検索', hits: ranked.filter((hit) => current.has(hit.revisionId)).slice(0, 20) };
     } catch {
       return { hits: store.search(user, q, project), method: 'キーワード', notice: '意味検索の結果を取得できませんでした。' };

@@ -102,3 +102,7 @@ pnpm ki export ASSET_ID zip review.zip --audience review
 - [開発とテスト](docs/development.md) · [設計とAPI](docs/architecture.md) · [開発計画](docs/plan.md) · [受け入れ記録](docs/acceptance.md)
 - [画面操作の実装計画](docs/screen-operation-plan.md) · [画面操作のAPI](docs/screen-operation-api.md)
 - [解説動画の実装計画](docs/video-presentation-plan.md) · [解説動画のAPI](docs/video-presentation-api.md) · [HyperFramesの導入検証](docs/research/hyperframes.md)
+
+## ライセンス
+
+[MIT License](LICENSE)。依存ライブラリとモデルのライセンスは[ライセンス台帳](docs/licenses.md)を参照してください。モデルの重みや評価用の素材はこのライセンスの対象外です。
