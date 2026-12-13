@@ -20,6 +20,18 @@ export class Terms extends Domain {
   organizationTerms() {
     return this.all('SELECT id,spelling,alias,reading,approved FROM organization_terms ORDER BY spelling').map(toTerm);
   }
+  /** 未承認の用語候補として追加する。既にある表記と別名の組は変えない。 */
+  proposeTerms(project: string, terms: { spelling: string; alias: string }[]) {
+    this.write(() => {
+      for (const term of terms) {
+        const spelling = term.spelling.trim().slice(0, 150);
+        const alias = term.alias.trim().slice(0, 150);
+        if (spelling && alias && normalized(spelling) !== normalized(alias)) {
+          this.exec('INSERT OR IGNORE INTO terms VALUES (?,?,?,?,?,0)', randomUUID(), project, spelling, alias, '');
+        }
+      }
+    });
+  }
   approvedTerms(project: string) {
     return [...new Map([...this.organizationTerms(), ...this.terms(project)].filter((term) => term.approved)
       .map((term) => [term.spelling + '\0' + term.alias, term])).values()];

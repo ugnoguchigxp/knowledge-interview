@@ -8,6 +8,7 @@ import { finished } from 'node:stream/promises';
 import archiver from 'archiver';
 import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from 'docx';
 import { chromium } from 'playwright';
+import sharp from 'sharp';
 import { Problem, type Config } from './config.js';
 import { generateProject, lintScenario, type CodegenOptions, type GeneratedFile } from './codegen.js';
 import type { KnowledgeRevision, ScenarioItem, Segment } from './contracts.js';
@@ -16,7 +17,8 @@ import type { Redactor } from './redact.js';
 import type { Asset, Store, StoredEvidence } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 
-export const formats = ['html', 'md', 'json', 'jsonl', 'csv', 'vtt', 'srt', 'pdf', 'docx', 'zip'] as const;
+// 単体の本文・JSON・字幕は Knowledge Package（ZIP）に同梱する。
+export const formats = ['zip', 'pdf', 'docx'] as const;
 export type Format = (typeof formats)[number];
 export const templates = {
   guide: '作業手順書', maintenance: '設備保全マニュアル', troubleshooting: 'トラブルシューティング',
@@ -24,13 +26,10 @@ export const templates = {
   decisions: '判断基準一覧', open: '未確認事項一覧', questions: '追加質問票',
 } as const;
 export type Template = keyof typeof templates;
-export type ReportOptions = { audience: 'review' | 'approved'; template: Template; includeOriginal: boolean };
+export type ReportOptions = { audience: 'review' | 'approved'; template: Template };
 
 const mime: Record<Format, string> = {
-  html: 'text/html; charset=utf-8', md: 'text/markdown; charset=utf-8', json: 'application/json',
-  jsonl: 'application/x-ndjson', csv: 'text/csv; charset=utf-8', vtt: 'text/vtt; charset=utf-8',
-  srt: 'application/x-subrip', pdf: 'application/pdf',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', zip: 'application/zip',
+  pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', zip: 'application/zip',
 };
 const includeKinds: Partial<Record<Template, string[]>> = {
   guide: ['手順', '判断基準', '注意', '設定値', '安全'],
@@ -44,7 +43,6 @@ const includeKinds: Partial<Record<Template, string[]>> = {
 
 export type Report = {
   asset: Asset;
-  originalFile: string | null;
   title: string;
   introduction: string;
   generatedAt: string;
@@ -72,14 +70,13 @@ export function timecode(micros: number, separator = '.'): string {
     .map((n) => String(n).padStart(2, '0')).join(':') + separator + String(millis % 1000).padStart(3, '0');
 }
 
-function mediaName(e: StoredEvidence) {
-  if (e.kind === 'image') return 'frames/' + e.id + '.png';
-  if (e.kind === 'video') return 'clips/' + e.id + '.mp4';
-  return 'audio/' + e.id + '.wav';
+/** パッケージに同梱する根拠画像の名前。動画・音声は重いため同梱せず、時刻と理由だけを記載する。 */
+function mediaName(e: Pick<StoredEvidence, 'id' | 'kind'>) {
+  return e.kind === 'image' ? 'frames/' + e.id + '.webp' : null;
 }
 
 export function snapshot(store: Store, assetId: string, actor: string, options: ReportOptions): Report {
-  const asset = store.assetFor(assetId, actor, options.includeOriginal ? 'owner' : options.audience === 'review' ? 'editor' : 'viewer');
+  const asset = store.assetFor(assetId, actor, options.audience === 'review' ? 'editor' : 'viewer');
   const all = options.audience === 'approved' ? store.publicItems(assetId)
     : store.items(assetId).map((item) => ({ id: item.id, revision: item.draft }));
   if (options.audience === 'approved' && !all.length) throw new Problem(409, '公開用に承認済みの知識がありません。');
@@ -105,7 +102,6 @@ export function snapshot(store: Store, assetId: string, actor: string, options: 
     ? (active?.segments || []).filter((s) => segmentIds.has(s.id)) : active?.segments || [];
   return {
     asset, options, items, evidence, segments,
-    originalFile: options.includeOriginal ? 'original/' + asset.path : null,
     title: (layout.title || asset.name) + ' — ' + templates[options.template],
     introduction: options.audience === 'review' ? layout.introduction : '',
     generatedAt: new Date().toISOString(),
@@ -113,8 +109,7 @@ export function snapshot(store: Store, assetId: string, actor: string, options: 
 }
 
 export function recheck(store: Store, report: Report, actor: string) {
-  store.assetFor(report.asset.id, actor, report.options.includeOriginal ? 'owner'
-    : report.options.audience === 'review' ? 'editor' : 'viewer');
+  store.assetFor(report.asset.id, actor, report.options.audience === 'review' ? 'editor' : 'viewer');
   if (report.options.audience === 'approved') {
     const approved = new Set(store.publicItems(report.asset.id).map((item) => item.revision.id));
     if (report.items.some((item) => !approved.has(item.revision.id))) {
@@ -127,12 +122,12 @@ export function recheck(store: Store, report: Report, actor: string) {
 
 function publicJson(report: Report) {
   return {
-    schemaVersion: 1, audience: report.options.audience, template: report.options.template, generatedAt: report.generatedAt,
-    source: { id: report.asset.id, name: report.asset.name, sha256: report.asset.sha256, file: report.originalFile,
+    schemaVersion: 2, audience: report.options.audience, template: report.options.template, generatedAt: report.generatedAt,
+    source: { id: report.asset.id, name: report.asset.name, sha256: report.asset.sha256,
       timeUnit: 'microseconds', originUs: report.asset.info.originUs },
     items: report.items.map(({ id, revision }) => ({ ...revision, id, revisionId: revision.id,
       body: { ...revision.body, related: revision.body.related.filter((id) => report.items.some((i) => i.id === id)) } })),
-    evidence: report.evidence.map(({ path: _path, ...e }) => ({ ...e, file: mediaName({ ...e, path: '' }) })),
+    evidence: report.evidence.map(({ path: _path, ...e }) => ({ ...e, file: mediaName(e) })),
   };
 }
 
@@ -151,17 +146,16 @@ function paragraphs(report: Report) {
   });
 }
 
-function html(report: Report, imageUrls: ReadonlyMap<string, string> = new Map(), bundle = true) {
+/** imageUrls を渡すと画像を埋め込み（PDF用）、渡さないとパッケージ内の画像を相対パスで参照する。 */
+function html(report: Report, imageUrls?: ReadonlyMap<string, string>) {
   const contents = paragraphs(report).map((item) => {
     const claims = item.claims.map((claim) => {
       const quotes = claim.segments.map((s) =>
         '<blockquote><time>' + timecode(s.startUs) + '</time> ' + escapeHtml(s.text) + '</blockquote>').join('');
       const media = claim.evidence.map((e) => {
-        const target = imageUrls.get(e.id) || (bundle ? mediaName(e) : '');
+        const target = imageUrls ? imageUrls.get(e.id) : mediaName(e);
         const caption = '<figcaption>' + timecode(e.startUs) + ' · ' + escapeHtml(e.reason) + '</figcaption>';
         if (target && e.kind === 'image') return '<figure><img src="' + escapeHtml(target) + '" alt="原本の証拠画像">' + caption + '</figure>';
-        if (target && e.kind === 'video') return '<figure><video controls preload="metadata" src="' + escapeHtml(target) + '"></video>' + caption + '</figure>';
-        if (target && e.kind === 'audio') return '<figure><audio controls preload="metadata" src="' + escapeHtml(target) + '"></audio>' + caption + '</figure>';
         return '<p>原本 ' + timecode(e.startUs) + ' · ' + escapeHtml(e.reason) + '</p>';
       }).join('');
       return '<div class="claim"><p>' + escapeHtml(claim.text) + ' <small>' + escapeHtml(claim.source) + '</small></p>' + quotes + media + '</div>';
@@ -173,9 +167,7 @@ function html(report: Report, imageUrls: ReadonlyMap<string, string> = new Map()
       + claims + questions + '</section>';
   }).join('');
   const badge = report.options.audience === 'approved' ? '承認済み版' : 'レビュー用';
-  const original = bundle && report.originalFile
-    ? '<a href="' + escapeHtml(report.originalFile) + '">原本ファイルを開く</a>'
-    : '原本ファイルはこの資料に含まれていません。素材IDと時刻から照合できます。';
+  const original = '原本ファイルはこの資料に含まれていません。素材IDと時刻から照合できます。';
   const transcript = report.options.template === 'interview'
     ? '<section><h2>文字起こし</h2>' + report.segments.map((s) => '<p><time>' + timecode(s.startUs) + '</time> ' + escapeHtml(s.text) + '</p>').join('') + '</section>' : '';
   return '<!doctype html><html lang="ja"><meta charset="utf-8"><title>' + escapeHtml(report.title) + '</title>'
@@ -193,7 +185,6 @@ function html(report: Report, imageUrls: ReadonlyMap<string, string> = new Map()
 function markdown(report: Report) {
   const lines = ['# ' + md(report.title), '', report.options.audience === 'review' ? 'レビュー用' : '承認済み版',
     '', '素材ID ' + report.asset.id + ' · 原本 ' + md(report.asset.name), ''];
-  if (report.originalFile) lines.push('[原本](' + report.originalFile + ')', '');
   if (report.introduction) lines.push(...report.introduction.split('\n').map(md), '');
   for (const item of paragraphs(report)) {
     lines.push('## ' + md(item.title), '', md(item.category) + ' · 版 ' + item.version, '');
@@ -202,8 +193,9 @@ function markdown(report: Report) {
       lines.push(md(claim.text) + '（' + claim.source + '）', '');
       for (const s of claim.segments) lines.push('> ' + timecode(s.startUs) + ' ' + md(s.text), '');
       for (const e of claim.evidence) {
-        const prefix = e.kind === 'image' ? '!' : '';
-        lines.push(prefix + '[' + timecode(e.startUs) + ' ' + md(e.reason) + '](' + mediaName(e) + ')', '');
+        const file = mediaName(e);
+        const label = timecode(e.startUs) + ' ' + md(e.reason);
+        lines.push(file ? '![' + label + '](' + file + ')' : '原本 ' + label, '');
       }
     }
     if (item.questions.length) lines.push(...item.questions.map((question) => '- ' + md(question)), '');
@@ -222,27 +214,24 @@ function subtitles(report: Report, srt: boolean) {
   return (srt ? '' : 'WEBVTT\n\n') + cues.join('\n\n') + '\n';
 }
 
-function csv(report: Report) {
-  const safe = (value: string) => {
-    const cell = /^[ \t\r\n]*[=+\-@]/u.test(value) ? "'" + value : value;
-    return '"' + cell.replaceAll('"', '""') + '"';
-  };
-  return ['知識ID,版,種類,題名,根拠時刻,記述', ...paragraphs(report).flatMap((item) => item.claims.map((claim) => [
-    item.id, item.version, item.category, item.title,
-    [...claim.segments.map((s) => timecode(s.startUs)), ...claim.evidence.map((e) => timecode(e.startUs))].join(' / '),
-    claim.text,
-  ].map(safe).join(',')))].join('\r\n') + '\r\n';
-}
+/** 根拠画像を非可逆で縮める（パッケージはWebP品質85、PDF・DOCXはJPEG品質75）。
+ * 解像度は保ち、画面の小さな文字も読めるようにする。無劣化の画像は素材の保存先に残る。 */
+const compressed = (config: Config, e: StoredEvidence, format: 'webp' | 'jpeg') => {
+  const image = sharp(containedPath(assetDir(config, e.assetId), e.path), { limitInputPixels: 40_000_000 }).rotate();
+  return (format === 'webp' ? image.webp({ quality: 85 }) : image.flatten({ background: '#ffffff' }).jpeg({ quality: 75, mozjpeg: true }))
+    .toBuffer({ resolveWithObject: true });
+};
 
+// ChromiumはWebPをPDFへ展開して格納するため、PDFではそのまま格納されるJPEGを使う。
 async function embedded(config: Config, report: Report) {
   const images = new Map<string, string>();
   let total = 0;
   for (const e of report.evidence) {
     if (e.kind !== 'image') continue;
-    const target = containedPath(assetDir(config, e.assetId), e.path);
-    total += (await stat(target)).size;
-    if (total > 80_000_000) throw new Problem(413, '埋め込み画像の容量を超えています。Knowledge Packageを利用してください。');
-    images.set(e.id, 'data:image/png;base64,' + (await readFile(target)).toString('base64'));
+    const { data } = await compressed(config, e, 'jpeg');
+    total += data.length;
+    if (total > 80_000_000) throw new Problem(413, '埋め込み画像の容量を超えています。Knowledge Package（ZIP）で出力するか、対象を絞ってください。');
+    images.set(e.id, 'data:image/jpeg;base64,' + data.toString('base64'));
   }
   return images;
 }
@@ -261,12 +250,11 @@ async function docx(config: Config, report: Report) {
       for (const e of claim.evidence) {
         children.push(new Paragraph(timecode(e.startUs) + ' ' + e.reason));
         if (e.kind === 'image') {
-          const buffer = await readFile(containedPath(assetDir(config, e.assetId), e.path));
-          const width = buffer.readUInt32BE(16);
-          const height = buffer.readUInt32BE(20);
+          // WordはWebPを表示できないため、JPEGで埋め込む。
+          const { data, info: { width, height } } = await compressed(config, e, 'jpeg');
           const scale = Math.min(540 / width, 370 / height, 1);
           children.push(new Paragraph({ children: [new ImageRun({
-            type: 'png', data: buffer, transformation: { width: Math.round(width * scale), height: Math.round(height * scale) },
+            type: 'jpg', data, transformation: { width: Math.round(width * scale), height: Math.round(height * scale) },
           })] }));
         }
       }
@@ -281,7 +269,7 @@ async function docx(config: Config, report: Report) {
 }
 
 async function pdf(config: Config, report: Report) {
-  const content = html(report, await embedded(config, report), false);
+  const content = html(report, await embedded(config, report));
   const browser = await chromium.launch({ executablePath: config.chromium, headless: true, timeout: 25_000 });
   try {
     const page = await browser.newPage({ offline: true });
@@ -306,16 +294,16 @@ async function zip(config: Config, report: Report, stream: Writable, redactor: R
     add(html(report), 'index.html');
     add(markdown(report), 'report.md');
     add(json(publicJson(report)), 'knowledge.json');
-    add(json({ version: 1, title: report.title, generatedAt: report.generatedAt, audience: report.options.audience,
-      original: report.originalFile, entrypoint: 'index.html', references: 'evidence/source-mapping.json' }), 'manifest.json');
-    add(subtitles(report, false), 'transcript.vtt');
+    add(json({ version: 2, title: report.title, generatedAt: report.generatedAt, audience: report.options.audience,
+      entrypoint: 'index.html', document: 'report.md', knowledge: 'knowledge.json',
+      transcript: ['transcript.json', 'transcript.vtt'], images: 'frames/' }), 'manifest.json');
     add(json(report.segments), 'transcript.json');
-    add(json(report.items.flatMap(({ id, revision }) => revision.body.questions.map((text) => ({ id, text })))), 'questions.json');
-    add(json(publicJson(report).evidence), 'evidence/source-mapping.json');
-    archive.append(await docx(config, report), { name: 'report.docx' });
-    archive.append(await pdf(config, report), { name: 'report.pdf' });
-    for (const e of report.evidence) archive.file(containedPath(assetDir(config, e.assetId), e.path), { name: mediaName(e) });
-    if (report.originalFile) archive.file(containedPath(assetDir(config, report.asset.id), report.asset.path), { name: report.originalFile });
+    add(subtitles(report, false), 'transcript.vtt');
+    // 画像はWebPで同梱する。PDF・DOCXの重複と、重い動画・音声・原本は入れない。
+    for (const e of report.evidence) {
+      const name = mediaName(e);
+      if (name) archive.append((await compressed(config, e, 'webp')).data, { name, store: true });
+    }
     await archive.finalize();
     await done;
   } catch (error) {
@@ -330,10 +318,9 @@ export async function writeReport(
   config: Config, store: Store, assetId: string, actor: string, format: Format, options: ReportOptions,
   vault: Vault = openVault(config),
 ) {
-  if (options.includeOriginal && format !== 'zip') throw new Problem(400, '原本はKnowledge Packageに同梱できます。');
   const report = snapshot(store, assetId, actor, options);
   const redactor = await projectRedactor(vault, report.asset.projectId, store.secretInfos(report.asset.projectId).map((s) => s.name));
-  // docx・pdf・zipは圧縮されるため、元になる本文を先に検査する。
+  // どの形式も圧縮されるため、元になる本文を先に検査する。
   guardSecrets(redactor, JSON.stringify({
     title: report.title, introduction: report.introduction, name: report.asset.name,
     items: report.items.map((entry) => entry.revision.body), segments: report.segments, evidence: report.evidence.map((e) => e.reason),
@@ -343,21 +330,6 @@ export async function writeReport(
   const cleanup = () => rm(dir, { recursive: true, force: true });
   try {
     switch (format) {
-      case 'html': await writeFile(path, html(report, await embedded(config, report), false)); break;
-      case 'md': await writeFile(path, markdown(report)); break;
-      case 'json': await writeFile(path, json(publicJson(report))); break;
-      case 'jsonl': {
-        const data = publicJson(report);
-        await writeFile(path, data.items.map((entry) => JSON.stringify({
-          sourceId: report.asset.id, sourceSha256: report.asset.sha256, ...entry,
-          evidence: data.evidence.filter((media) => entry.body.claims.some((claim) => claim.evidenceIds.includes(media.id))),
-          segments: report.segments.filter((segment) => entry.body.claims.some((claim) => claim.segmentIds.includes(segment.id))),
-        })).join('\n') + '\n');
-        break;
-      }
-      case 'csv': await writeFile(path, '\uFEFF' + csv(report)); break;
-      case 'vtt': await writeFile(path, subtitles(report, false)); break;
-      case 'srt': await writeFile(path, subtitles(report, true)); break;
       case 'docx': await writeFile(path, await docx(config, report)); break;
       case 'pdf': await writeFile(path, await pdf(config, report)); break;
       case 'zip': {
@@ -365,7 +337,6 @@ export async function writeReport(
         break;
       }
     }
-    if (!['docx', 'pdf', 'zip'].includes(format)) guardSecrets(redactor, await readFile(path));
     recheck(store, report, actor);
     return { path, mime: mime[format], size: (await stat(path)).size, cleanup, stream: () => createReadStream(path) };
   } catch (error) {

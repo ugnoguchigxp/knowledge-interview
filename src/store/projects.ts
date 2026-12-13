@@ -54,6 +54,12 @@ export class Projects extends Domain {
     this.access(project, actor, 'owner');
     return this.all('SELECT actor,action,entity,time FROM audit WHERE project_id=? ORDER BY id DESC LIMIT 200', project);
   }
+  /** 解析の工程がモデルへ渡すプロジェクトの説明。 */
+  projectContext(project: string) {
+    const row = this.one('SELECT name,equipment,site,process FROM projects WHERE id=?', project);
+    if (!row) throw new Problem(404, 'プロジェクトが見つかりません。');
+    return { name: String(row.name), equipment: String(row.equipment), site: String(row.site), process: String(row.process) };
+  }
   allowProvider(project: string, origin: string, kind: ProviderKind) {
     const host = new URL(origin).hostname;
     if (['127.0.0.1', 'localhost', '[::1]'].includes(host)) return;

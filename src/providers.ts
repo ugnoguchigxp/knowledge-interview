@@ -17,18 +17,39 @@ type ModelOutput = {
   text?: string;
 };
 
-async function requestJson(config: Config, url: URL, body: FormData | string, signal?: AbortSignal) {
+class ProviderError extends Problem {
+  readonly status: number;
+  readonly detail: string;
+  constructor(status: number, detail: string) {
+    super(502, 'Providerが応答エラーを返しました（' + status + '）。');
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+async function requestJson(config: Config, url: URL, body: FormData | string, signal?: AbortSignal, key = config.providerKey) {
   const headers: Record<string, string> = {};
   if (typeof body === 'string') headers['content-type'] = 'application/json';
-  if (config.providerKey) headers.authorization = 'Bearer ' + config.providerKey;
+  if (key) headers.authorization = 'Bearer ' + key;
   const response = await fetch(url, {
     method: 'POST', redirect: 'error', headers, body,
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300_000)]) : AbortSignal.timeout(300_000),
   });
-  if (!response.ok) throw new Problem(502, 'Providerが応答エラーを返しました（' + response.status + '）。');
+  if (!response.ok) {
+    // 応答の本文は利用者に見せず、送り直しの判定だけに使う。
+    const detail = response.status === 400 ? (await response.text().catch(() => '')).slice(0, 2000) : '';
+    throw new ProviderError(response.status, detail);
+  }
   const data: unknown = await response.json();
   return data;
 }
+
+/** [音楽]・(拍手)・♪ などの字幕の非音声表記。発話ではないため、文字起こしと知識の入力から除く。
+ * 伏字（［伏字:名前］）は発話の一部なので残す。 */
+export const nonSpeech = /\[(?!伏字:)[^\]]*\]|［(?!伏字:)[^］]*］|（[^）]*）|\([^)]*\)|[♪♫]+/gu;
+/** 非音声表記を除いた発話の本文。表記だけの発話は空文字になる。 */
+export const speechText = (text: string) => text.replace(nonSpeech, ' ').replace(/\s+/gu, ' ').trim();
+const spoken = (segment: Segment) => /[^\s\p{P}]/u.test(speechText(segment.text));
 
 function segmentRows(result: ModelOutput, durationUs: number, offsetUs: number, tag: string): Segment[] {
   const units = result.transcription?.map((s) => ({
@@ -44,8 +65,9 @@ function segmentRows(result: ModelOutput, durationUs: number, offsetUs: number, 
   for (const [index, line] of units.entries()) {
     const start = Number(line.start);
     const end = Number(line.end);
-    const text = line.text?.trim();
-    if (!Number.isFinite(start) || !Number.isFinite(end) || !text || start < 0) continue;
+    const raw = line.text?.trim() ?? '';
+    const text = speechText(raw);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !/[^\s\p{P}]/u.test(text) || start < 0) continue;
     const startUs = Math.min(durationUs, Math.round(start * 1e6));
     const endUs = Math.min(durationUs, Math.round(end * 1e6));
     if (endUs <= startUs) continue;
@@ -58,7 +80,8 @@ function segmentRows(result: ModelOutput, durationUs: number, offsetUs: number, 
       id: tag + '-' + index, startUs: startUs + offsetUs, endUs: endUs + offsetUs, text: text.slice(0, 6000),
       ...(Number.isFinite(line.confidence) ? { score: line.confidence } : {}),
       ...(typeof line.speaker === 'string' ? { speaker: line.speaker.slice(0, 100) } : {}),
-      ...(words?.length ? { words: words.slice(0, 500) } : {}),
+      // 表記を除いた発話は語句と本文が一致しなくなるため、語句の時刻を持たせない。
+      ...(words?.length && text === raw ? { words: words.slice(0, 500) } : {}),
     });
   }
   return output.sort((a, b) => a.startUs - b.startUs);
@@ -132,7 +155,7 @@ export async function localModel(config: Config, task: string, model: string, in
 }
 
 export function quotedKnowledge(segments: Segment[], images: ReadonlyMap<string, string[]>): KnowledgeBody[] {
-  return segments.filter((s) => s.text.trim()).slice(0, 50).map((segment) => ({
+  return segments.filter(spoken).slice(0, 50).map((segment) => ({
     kind: '発話記録',
     title: [...segment.text.trim()].slice(0, 32).join(''),
     claims: [{ source: '発話', text: segment.text.trim(), segmentIds: [segment.id],
@@ -147,14 +170,21 @@ export const hasTextModel = (config: Config) => !!(config.llmUrl && config.llmMo
 
 /** 設定済みのテキスト生成（OpenAI互換API、またはローカルモデル）でJSON応答を得る。 */
 export async function chat(config: Config, messages: { role: string; content: string }[],
-  authorize: Authorization, signal?: AbortSignal): Promise<string> {
+  authorize: Authorization, signal?: AbortSignal, model = config.llmModel): Promise<string> {
   let content: unknown;
-  if (config.llmUrl && config.llmModel) {
+  if (config.llmUrl && model) {
     const url = providerEndpoint(config, config.llmUrl, '/chat/completions');
     authorize(url.origin, 'transcript');
-    const response = await requestJson(config, url, JSON.stringify({
-      model: config.llmModel, temperature: 0, response_format: { type: 'json_object' }, messages,
-    }), signal) as { choices?: { message?: { content?: string } }[] };
+    const send = (temperature: number | null) => requestJson(config, url, JSON.stringify({
+      model, ...(temperature === null ? {} : { temperature }), response_format: { type: 'json_object' }, messages,
+    }), signal, config.llmKey) as Promise<{ choices?: { message?: { content?: string } }[] }>;
+    const response = await send(config.llmTemperature).catch((error: unknown) => {
+      // 推論モデルは temperature の指定を400で拒むため、指定なしで1回だけ送り直す。
+      if (config.llmTemperature !== null && error instanceof ProviderError && error.status === 400 && /temperature/i.test(error.detail)) {
+        return send(null);
+      }
+      throw error;
+    });
     content = response.choices?.[0]?.message?.content;
   } else if (config.knowledgeModel) {
     content = await localModel(config, config.knowledgeMlx ? 'knowledge-mlx' : 'knowledge', config.knowledgeModel,
@@ -177,11 +207,11 @@ export async function generateKnowledge(
     'claimsのsourceには必ず「発話」「推定」「未確認」のどれかを入れ、発話のIDはsegmentIdsだけに入れてください。',
     '疑わしい主張は推定か未確認にしてください。根拠画像のIDはアプリが別途割り当てます。',
   ].join('\n');
-  const excerpts = segments.slice(0, 140);
+  const excerpts = segments.filter(spoken).slice(0, 140);
   const ids = new Map(excerpts.map((entry, i) => ['s' + (i + 1), entry.id]));
   const reverse = new Map(Array.from(ids, ([index, id]) => [id, index]));
   const messages = [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify({
-    segments: excerpts.map((s) => ({ id: reverse.get(s.id), text: s.text.slice(0, 1000) })),
+    segments: excerpts.map((s) => ({ id: reverse.get(s.id), text: speechText(s.text).slice(0, 1000) })),
     observations: style === 'grounded' ? hints.flatMap((hint) => reverse.has(hint.segmentId)
       ? [{ ...hint, segmentId: reverse.get(hint.segmentId) }] : []) : [],
   }) }];

@@ -115,28 +115,37 @@ test('actual FFmpeg and Whisper connect media, evidence, versions, approval and 
   assert.equal(found.hits[0].id, draft.id);
   assert.equal(found.hits[0].revisionId, draft.draftId);
   const activeApproved = '/export/';
-  for (const format of ['html', 'md', 'json', 'jsonl', 'csv', 'vtt', 'srt', 'docx', 'pdf', 'zip']) {
+  for (const format of ['zip', 'pdf', 'docx']) {
     const result = await app.inject(endpoint + activeApproved + format);
     assert.equal(result.statusCode, 200, format + ': ' + result.payload.slice(0, 240));
     assert.ok(result.rawPayload.length > 30);
-    if (format === 'html') {
-      assert.match(result.payload, /data:image\/png;base64,/);
-      assert.match(result.payload, /&lt;script&gt;/);
-      assert.doesNotMatch(result.payload, /<script>/);
-    }
-    if (format === 'md') assert.match(result.payload, /frames\/[a-z0-9-]+\.png/);
-    if (format === 'jsonl') assert.equal(JSON.parse(result.payload).revisionId, draft.draftId);
+    const { writeFile } = await import('node:fs/promises');
     if (format === 'pdf') assert.equal(result.rawPayload.subarray(0, 4).toString(), '%PDF');
+    if (format === 'docx') {
+      // Wordが表示できるJPEGで画像だけを埋め込み、動画・音声は入れない。
+      const document = join(temp.path, 'export.docx');
+      await writeFile(document, result.rawPayload);
+      const media = (await run('unzip', ['-Z1', document])).stdout.toString().split('\n').filter((name) => name.startsWith('word/media/'));
+      assert.ok(media.length > 0 && media.every((name) => /\.jpe?g$/.test(name)), media.join(', '));
+    }
     if (format === 'zip') {
+      // 本文・知識・文字起こし・マニフェストと、WebPの根拠画像だけを収める。動画・音声・PDF・DOCX・原本は入れない。
       const archive = join(temp.path, 'export.zip');
-      const { writeFile } = await import('node:fs/promises');
       await writeFile(archive, result.rawPayload);
-      const listing = await run('unzip', ['-Z1', archive]);
-      assert.match(listing.stdout.toString(), /index\.html/);
-      assert.match(listing.stdout.toString(), /frames\/.*\.png/);
-      assert.match(listing.stdout.toString(), /clips\/.*\.mp4/);
-      assert.match(listing.stdout.toString(), /audio\/.*\.wav/);
-      assert.doesNotMatch(listing.stdout.toString(), /original\//);
+      const names = (await run('unzip', ['-Z1', archive])).stdout.toString().split('\n').filter(Boolean);
+      assert.deepEqual(names.filter((name) => !name.startsWith('frames/')).sort(),
+        ['index.html', 'knowledge.json', 'manifest.json', 'report.md', 'transcript.json', 'transcript.vtt']);
+      assert.ok(names.some((name) => name.startsWith('frames/')));
+      assert.ok(names.filter((name) => name.startsWith('frames/')).every((name) => /^frames\/[a-z0-9-]+\.webp$/.test(name)), names.join(', '));
+      const entry = async (name: string) => (await run('unzip', ['-p', archive, name])).stdout.toString();
+      const page = await entry('index.html');
+      assert.match(page, /<img src="frames\/[a-z0-9-]+\.webp"/);
+      assert.doesNotMatch(page, /<video|<audio|clips\/|audio\//);
+      assert.match(page, /&lt;script&gt;/);
+      assert.doesNotMatch(page, /<script>/);
+      assert.match(await entry('report.md'), /\(frames\/[a-z0-9-]+\.webp\)/);
+      const knowledge = JSON.parse(await entry('knowledge.json')) as { items: { revisionId: string }[] };
+      assert.equal(knowledge.items[0]!.revisionId, draft.draftId);
     }
   }
   const rerun = store.enqueue(asset.id, 'Fast', 'audio', { startUs: 400_000, endUs: 2_000_000 });
@@ -151,13 +160,13 @@ test('actual FFmpeg and Whisper connect media, evidence, versions, approval and 
   assert.equal(store.job(rerun.id).state, 'succeeded');
   assert.equal(store.asset(asset.id).transcriptId, current);
   assert.equal(store.item(draft.id).publishedId, draft.draftId);
-  const review = await app.inject(endpoint + '/export/html?audience=review');
+  const review = await app.inject(endpoint + '/export/zip?audience=review');
   assert.equal(review.statusCode, 200);
   const savedEvidence = store.evidenceById(transformed.json().id);
   const removed = await app.inject({ method: 'DELETE', url: '/api/evidence/' + transformed.json().id });
   assert.equal(removed.statusCode, 200);
   assert.equal(store.item(draft.id).status, 'needs_review');
-  assert.equal((await app.inject(endpoint + '/export/jsonl')).statusCode, 409);
+  assert.equal((await app.inject(endpoint + '/export/zip')).statusCode, 409);
   await assert.rejects(stat(containedPath(assetDir(config, asset.id), savedEvidence.path)), { code: 'ENOENT' });
 });
 

@@ -85,38 +85,48 @@ export class Transcripts extends Domain {
     });
   }
   adoptTranscript(assetId: string, actor: string, id: string, base: string | null) {
+    return this.write(() => this.switchTranscript(this.s.assets.assetFor(assetId, actor, 'editor'), actor, id, base));
+  }
+  /** 解析の工程が作った版を採用する。採用中の版が base のときだけ切り替える。 */
+  adoptGenerated(assetId: string, id: string, base: string) {
     return this.write(() => {
-      const asset = this.s.assets.assetFor(assetId, actor, 'editor');
-      if (asset.transcriptId !== base) throw new Problem(409, '文字起こしが更新されています。内容を比較してください。');
-      const incoming = this.transcript(assetId, id);
-      if (!incoming) throw new Problem(404, '文字起こしの版が見つかりません。');
-      const current = new Map(incoming.segments.map((s) => [s.id, s]));
-      for (const item of this.s.knowledge.publicItems(assetId)) {
-        const before = this.transcript(assetId, item.revision.transcriptId);
-        const old = new Map(before?.segments.map((s) => [s.id, s]) || []);
-        const changed = item.revision.body.claims.some((claim) => claim.segmentIds.some((id) => {
-          const a = old.get(id);
-          const b = current.get(id);
-          return !a || !b || a.text !== b.text || a.startUs !== b.startUs || a.endUs !== b.endUs;
-        }));
-        if (changed) this.s.knowledge.invalidate(item.id);
-      }
-      for (const scenario of this.s.scenarios.publicScenarios(assetId)) {
-        const before = this.transcript(assetId, scenario.revision.transcriptId);
-        const old = new Map(before?.segments.map((s) => [s.id, s]) || []);
-        const changed = scenario.revision.body.steps.some((step) => step.segmentIds.some((id) => {
-          const a = old.get(id);
-          const b = current.get(id);
-          return !a || !b || a.text !== b.text || a.startUs !== b.startUs || a.endUs !== b.endUs;
-        }));
-        if (changed) this.s.scenarios.invalidateScenario(scenario.id);
-      }
-      // 原音の語りは採用中の発話を参照するため、採用版が変われば確認し直す。
-      if (asset.transcriptId !== id) this.s.cascade.invalidatePresentationsWhere(asset.projectId, (revision) => this.s.cascade.usesOriginalVoice(revision, assetId));
-      this.exec('UPDATE assets SET transcript_id=? WHERE id=?', id, assetId);
-      this.audit(asset.projectId, actor, 'transcript.adopt', id);
-      return incoming;
+      const asset = this.s.assets.asset(assetId);
+      if (asset.transcriptId !== base) return false;
+      this.switchTranscript(asset, 'pipeline', id, base);
+      return true;
     });
+  }
+  private switchTranscript(asset: Asset, actor: string, id: string, base: string | null) {
+    const assetId = asset.id;
+    if (asset.transcriptId !== base) throw new Problem(409, '文字起こしが更新されています。内容を比較してください。');
+    const incoming = this.transcript(assetId, id);
+    if (!incoming) throw new Problem(404, '文字起こしの版が見つかりません。');
+    const current = new Map(incoming.segments.map((s) => [s.id, s]));
+    for (const item of this.s.knowledge.publicItems(assetId)) {
+      const before = this.transcript(assetId, item.revision.transcriptId);
+      const old = new Map(before?.segments.map((s) => [s.id, s]) || []);
+      const changed = item.revision.body.claims.some((claim) => claim.segmentIds.some((id) => {
+        const a = old.get(id);
+        const b = current.get(id);
+        return !a || !b || a.text !== b.text || a.startUs !== b.startUs || a.endUs !== b.endUs;
+      }));
+      if (changed) this.s.knowledge.invalidate(item.id);
+    }
+    for (const scenario of this.s.scenarios.publicScenarios(assetId)) {
+      const before = this.transcript(assetId, scenario.revision.transcriptId);
+      const old = new Map(before?.segments.map((s) => [s.id, s]) || []);
+      const changed = scenario.revision.body.steps.some((step) => step.segmentIds.some((id) => {
+        const a = old.get(id);
+        const b = current.get(id);
+        return !a || !b || a.text !== b.text || a.startUs !== b.startUs || a.endUs !== b.endUs;
+      }));
+      if (changed) this.s.scenarios.invalidateScenario(scenario.id);
+    }
+    // 原音の語りは採用中の発話を参照するため、採用版が変われば確認し直す。
+    if (asset.transcriptId !== id) this.s.cascade.invalidatePresentationsWhere(asset.projectId, (revision) => this.s.cascade.usesOriginalVoice(revision, assetId));
+    this.exec('UPDATE assets SET transcript_id=? WHERE id=?', id, assetId);
+    this.audit(asset.projectId, actor, 'transcript.adopt', id);
+    return incoming;
   }
   evidence(assetId: string): StoredEvidence[] {
     return this.all('SELECT info FROM evidence WHERE asset_id=?', assetId).map((r) => decode(r.info));

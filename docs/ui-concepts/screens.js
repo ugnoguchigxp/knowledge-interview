@@ -1,0 +1,242 @@
+// 各リンクの座標は基準画像（1586 × 992）の左端、上端、幅、高さの順。
+window.designScreens = [
+  {
+    domain: 'プロジェクトと素材', key: 'projects', title: 'プロジェクト',
+    purpose: '代表画像と要確認件数から、作業を再開するプロジェクトを選びます。絞り込みには設備名・工程・タグを使います。',
+    related: ["library","review","search"],
+    links: [
+      ["library",24,298,505,267],
+      ["review",410,572,120,50],
+    ],
+  },
+  {
+    domain: 'プロジェクトと素材', key: 'library', title: '素材一覧',
+    purpose: '素材を選んで文字起こしや手順を確認できます。撮影、動画編集、Context抽出には、左のメニューから直接移れます。',
+    related: ["timeline","capture","scope","import"],
+    links: [
+      ["capture",1140,69,153,60],
+      ["import",1302,68,275,66],
+      ["timeline",13,266,279,55],
+      ["capture",13,323,279,55],
+      ["scope",13,380,279,55],
+      ["review",13,437,279,55],
+      ["scenario",13,494,279,55],
+      ["presentation",13,622,279,55],
+      ["people",13,680,279,55],
+      ["dictionary",13,738,279,55],
+      ["settings",13,870,279,56],
+      ["transcript",344,296,521,108],
+      ["transcript",1296,313,203,62],
+      ["scenario",1296,440,203,62],
+      ["analysis",1071,546,340,70],
+      ["analysis",1296,769,203,64],
+      ["import",336,889,1230,75],
+    ],
+  },
+  {
+    domain: 'プロジェクトと素材', key: 'import', title: '取り込み設定',
+    purpose: 'ファイルと録画の種類を照合し、処理モードを選びます。利用同意を確認してから解析を開始します。',
+    related: ["analysis","library"],
+    links: [
+      ["analysis",893,845,677,94],
+      ["library",12,77,179,65],
+    ],
+  },
+  {
+    domain: 'プロジェクトと素材', key: 'analysis', title: '解析状況と再試行',
+    purpose: '処理が止まった工程と、すでに使える結果を区別します。未完了の工程を再試行する間も、文字起こしは確認できます。',
+    related: ["transcript","library"],
+    links: [
+      ["transcript",481,284,210,68],
+      ["library",1364,72,213,56],
+    ],
+  },
+  {
+    domain: '映像編集と撮影', key: 'timeline', title: '動画編集',
+    purpose: '編集版の30秒地点が、原本の2分14秒に対応します。右の「Context抽出」から、その場面を根拠に何を読み取るか指定します。',
+    related: ["scope","evidence","transcript","library"],
+    links: [
+      ["library",5,2,56,46],
+      ["library",13,53,129,52],
+      ["evidence",152,53,124,52],
+      ["transcript",1190,413,228,52],
+      ["scope",1421,414,151,52],
+      ["scope",369,549,173,50],
+    ],
+  },
+  {
+    domain: '映像編集と撮影', key: 'capture', title: 'スクリーンショット',
+    purpose: '共有するウィンドウと撮影範囲を指定します。タイマーやカーソルの有無を設定し、撮影後に保存範囲を見直します。',
+    related: ["mask","evidence","library"],
+    links: [
+      ["evidence",1308,65,267,67],
+      ["mask",1097,740,480,84],
+    ],
+  },
+  {
+    domain: '映像編集と撮影', key: 'mask', title: 'マスクと保存確認',
+    purpose: '設置場所を伏せ、操作対象の「詳細」を枠で示します。画面撮影では、マスクを適用した画像だけを保存する案です。',
+    related: ["scenario","capture"],
+    links: [
+      ["capture",1380,69,198,65],
+      ["scenario",1096,790,482,80],
+    ],
+  },
+  {
+    domain: '映像編集と撮影', key: 'evidence', title: 'コマ選択と根拠候補',
+    purpose: '全景・指差し・拡大を比較し、前後のコマから1枚を選びます。動画の原本を残し、注釈と原本時刻を根拠に添えます。',
+    related: ["scope","capture","transcript"],
+    links: [
+      ["capture",1124,70,194,63],
+      ["scope",999,881,582,84],
+    ],
+  },
+  {
+    domain: '発話と参加者', key: 'transcript', title: '文字起こし',
+    purpose: '映像と発話を同期し、選択中の行にだけ編集操作を表示します。「画像候補」から同じ時刻のコマを確認できます。',
+    related: ["speakers","evidence","scope","dictionary"],
+    links: [
+      ["speakers",303,133,191,65],
+      ["evidence",518,133,225,65],
+      ["scope",770,133,232,65],
+      ["review",1027,133,267,65],
+      ["documents",1314,133,254,65],
+      ["evidence",6,899,268,78],
+      ["timeline",278,898,257,79],
+      ["evidence",1203,567,164,66],
+      ["review",1367,570,200,59],
+      ["analysis",1366,68,154,57],
+    ],
+  },
+  {
+    domain: '発話と参加者', key: 'speakers', title: '話者の対応付け',
+    purpose: '話者ごとの波形と短い発言を聞き比べ、参加者を割り当てます。学習利用への同意は、対応付けと別に表示します。',
+    related: ["people","transcript"],
+    links: [
+      ["people",1311,547,261,65],
+      ["transcript",1340,903,228,71],
+      ["transcript",171,71,229,56],
+    ],
+  },
+  {
+    domain: '発話と参加者', key: 'people', title: '参加者と利用同意',
+    purpose: '人物ごとの考察から出典の発言へ戻れます。学習・顔の配布・声の配布の同意を分け、JSONLの対象を確認します。',
+    related: ["transcript","speakers","presentation"],
+    links: [
+      ["transcript",436,571,382,71],
+    ],
+  },
+  {
+    domain: 'Context抽出と知識化', key: 'scope', title: '抽出対象の選択',
+    purpose: '原本の区間と静止画を選び、知りたいことを指定します。対象・手順・判断基準・理由のうち、根拠のない項目は質問に回します。',
+    related: ["context","evidence","timeline"],
+    links: [
+      ["library",677,173,205,66],
+      ["transcript",92,326,350,210],
+      ["evidence",91,582,284,169],
+      ["context",929,840,645,96],
+      ["context",1330,67,239,73],
+    ],
+  },
+  {
+    domain: 'Context抽出と知識化', key: 'context', title: 'Context抽出',
+    purpose: '抽出した判断基準から、根拠の発話や画像に戻れます。正面から読む理由はまだ語られていないため、追加質問として残します。',
+    related: ["interview","review","scope","transcript"],
+    links: [
+      ["scope",186,150,535,60],
+      ["transcript",166,69,237,51],
+      ["evidence",1090,355,177,54],
+      ["transcript",1090,470,177,51],
+      ["transcript",1091,580,178,51],
+      ["interview",1390,772,171,62],
+      ["review",748,881,832,84],
+    ],
+  },
+  {
+    domain: 'Context抽出と知識化', key: 'interview', title: '追加インタビュー',
+    purpose: '元の発話を見ながら、本人の回答を音声とメモで残します。回答を下書きへ戻した後も、最初の発話とは別の出典として扱います。',
+    related: ["review","context","documents"],
+    links: [
+      ["documents",1347,68,229,67],
+      ["context",1127,715,446,76],
+      ["review",434,833,664,87],
+      ["transcript",1134,543,138,58],
+    ],
+  },
+  {
+    domain: 'Context抽出と知識化', key: 'review', title: '知識レビュー',
+    purpose: '手順・判断基準・理由を、右側に並ぶ出典と番号で照合します。承認者が原本を確認した版だけを公開用の出力対象にします。',
+    related: ["documents","presentation","interview","search"],
+    links: [
+      ["evidence",1031,203,530,272],
+      ["transcript",1022,481,547,95],
+      ["transcript",1019,582,550,106],
+      ["interview",1021,698,548,123],
+      ["documents",1177,900,390,79],
+    ],
+  },
+  {
+    domain: '画面操作の習得', key: 'scenario', title: '操作手順',
+    purpose: '録画の前後画像とナレーションを照らし合わせ、操作・対象・期待する表示を指定します。保存した手順を許可済みの環境で検証します。',
+    related: ["verify","mask","settings"],
+    links: [
+      ["verify",1348,72,226,65],
+      ["mask",393,242,567,328],
+    ],
+  },
+  {
+    domain: '画面操作の習得', key: 'verify', title: '検証結果',
+    purpose: '想定した設備名と実際の表示を並べ、差分の「P-101」を強調します。担当者が確認対象を見直すか、質問に残すかを選びます。',
+    related: ["scenario","settings"],
+    links: [
+      ["scenario",1297,869,270,82],
+      ["scenario",151,62,130,66],
+    ],
+  },
+  {
+    domain: '教材と知識の活用', key: 'presentation', title: '解説動画',
+    purpose: '承認済みの知識を章と場面に組み、字幕や語りを調整します。人物や伏字の確認が残る間は、透かし入りのレビュー用だけを出力します。',
+    related: ["review","people","timeline"],
+    links: [
+      ["people",1132,319,438,95],
+      ["review",463,891,379,65],
+      ["review",1138,225,434,89],
+    ],
+  },
+  {
+    domain: '教材と知識の活用', key: 'documents', title: '資料出力',
+    purpose: '章の並び、紙面、出力対象を同時に確認します。公開用の例では承認済みの知識3件と根拠5件を収録し、原本は含めません。',
+    related: ["review","search","presentation"],
+    links: [
+      ["review",502,246,474,78],
+      ["evidence",497,338,520,294],
+      ["transcript",499,785,289,47],
+    ],
+  },
+  {
+    domain: '教材と知識の活用', key: 'search', title: '横断検索',
+    purpose: '承認済みの知識をプロジェクト横断で検索します。右側で該当場面と発話を確かめ、その時刻の根拠を開きます。',
+    related: ["transcript","evidence","projects"],
+    links: [
+      ["transcript",807,373,767,394],
+      ["transcript",1321,887,252,81],
+    ],
+  },
+  {
+    domain: '運用管理', key: 'dictionary', title: '用語辞書',
+    purpose: '誤認識した「圧力系」と修正案「圧力計」を原音で照合します。承認後の表記は次の文字起こしに利用します。',
+    related: ["transcript","library"],
+    links: [
+      ["transcript",1013,588,566,138],
+    ],
+  },
+  {
+    domain: '運用管理', key: 'settings', title: '権限と設定',
+    purpose: 'メンバーの権限と、その権限でできることを並べます。外部送信や保存期間など、所有者が管理する項目を左にまとめます。',
+    related: ["people","library"],
+    links: [
+      ["people",1380,706,180,76],
+      ["library",1344,857,229,78],
+    ],
+  },
+];

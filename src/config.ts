@@ -42,6 +42,14 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
   if (!['127.0.0.1', '::1', 'localhost'].includes(host) && tokens.size === 0) {
     throw new Error('ループバック外での起動には KI_ACCESS_TOKENS が必要です。');
   }
+  // LLMの鍵は KI_LLM_KEY。OpenAI本体に送るときだけ OPENAI_API_KEY（OPEN_AI_API_KEY）も使う。
+  // 他の接続先へOpenAIの鍵を送らないよう、接続先の origin で判定する。
+  const llmOrigin = env.KI_LLM_URL ? new URL(env.KI_LLM_URL).origin : '';
+  const openai = llmOrigin === 'https://api.openai.com';
+  const temperature = env.KI_LLM_TEMPERATURE;
+  if (temperature !== undefined && temperature !== 'none' && !Number.isFinite(Number(temperature))) {
+    throw new Error('KI_LLM_TEMPERATURE には数値か none を指定してください。');
+  }
   const vault = env.KI_VAULT || 'keyring';
   if (!['keyring', 'file', 'env', 'memory'].includes(vault)) {
     throw new Error('KI_VAULT には keyring、file、env、memory のいずれかを指定してください。');
@@ -71,6 +79,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     visualRerankerModel: env.KI_VISUAL_RERANKER_MODEL,
     llmUrl: env.KI_LLM_URL,
     llmModel: env.KI_LLM_MODEL,
+    llmKey: env.KI_LLM_KEY || (openai ? env.OPENAI_API_KEY || env.OPEN_AI_API_KEY : undefined) || env.KI_PROVIDER_KEY,
+    /** 既定は0。受け付けないモデル（推論モデル）では、送らずに1回だけ送り直す。none で常に送らない。 */
+    llmTemperature: temperature === 'none' ? null : temperature !== undefined ? Number(temperature) : 0,
+    /** 文字起こしの文脈補正に使うモデル。指定したときだけ補正する（KI_TRANSCRIPT_CORRECTION=0 で止める）。 */
+    correctionModel: env.KI_TRANSCRIPT_CORRECTION === '0' || !env.KI_LLM_URL ? undefined : env.KI_CORRECTION_MODEL || undefined,
     knowledgeModel: env.KI_KNOWLEDGE_MODEL,
     knowledgeMlx: env.KI_KNOWLEDGE_RUNTIME === 'mlx',
     providerKey: env.KI_PROVIDER_KEY,

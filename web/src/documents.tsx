@@ -9,25 +9,18 @@ const templates = {
   faq: 'FAQ', training: '教育教材', interview: 'インタビュー記録', tacit: '暗黙知一覧',
   decisions: '判断基準一覧', open: '未確認事項一覧', questions: '追加質問票',
 } as const;
-const formats = {
-  html: 'HTML', md: 'Markdown', pdf: 'PDF', docx: 'DOCX', json: 'Knowledge JSON',
-  jsonl: 'RAG JSONL', csv: 'CSV', vtt: 'WebVTT', srt: 'SRT', zip: 'Knowledge Package（ZIP）',
-} as const;
+const formats = { zip: 'Knowledge Package（ZIP）', pdf: 'PDF', docx: 'Word（DOCX）' } as const;
 
 export function Documents({ detail, run, refresh }: { detail: Detail; run: Run; refresh: () => void }) {
   const editable = canEdit(detail.role);
   const [audience, setAudience] = useState<'approved' | 'review'>(editable ? 'review' : 'approved');
   const [template, setTemplate] = useState<keyof typeof templates>('interview');
-  const [format, setFormat] = useState<keyof typeof formats>('html');
-  const [original, setOriginal] = useState(false);
+  const [format, setFormat] = useState<keyof typeof formats>('zip');
   const review = audience === 'review' && editable;
   const endpoint = assetUrl(detail.asset.id);
-  const query = new URLSearchParams({
-    audience: review ? 'review' : 'approved', template, ...(original && format === 'zip' ? { original: 'yes' } : {}),
-  });
+  const query = new URLSearchParams({ audience: review ? 'review' : 'approved', template });
   const revisions = detail.items.map((item) => item.draftId + '/' + item.publishedId).join(',');
-  const preview = useRemote<{ title: string; items: { id: string; revisionId: string; title: string }[]; evidenceCount: number;
-    originalIncluded: boolean }>(endpoint + '/export-preview?' + query,
+  const preview = useRemote<{ title: string; items: { id: string; revisionId: string; title: string }[]; evidenceCount: number }>(endpoint + '/export-preview?' + query,
     revisions + '/' + detail.evidence.length + '/' + JSON.stringify(detail.layout));
   const items = preview?.value?.items;
   const url = endpoint + '/export/' + format + '?' + query;
@@ -45,15 +38,10 @@ export function Documents({ detail, run, refresh }: { detail: Detail; run: Run; 
           {Object.entries(formats).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
         </select></label>
       </div>
-      {detail.role === 'owner' && format === 'zip' && <label className="check">
-        <input type="checkbox" checked={original} onChange={(event) => setOriginal(event.target.checked)} />
-        このパッケージに原本も同梱する
-      </label>}
       <div className="document-inclusion">
         {items && <strong>{review ? 'レビュー対象 ' : '承認済み '}{items.length} 件 · 根拠 {preview?.value?.evidenceCount} 件</strong>}
-        <p>{format === 'zip' && original ? '原本ファイルを含みます。' : '原本IDと時刻を記載します。'}</p>
-        {format === 'md' && <p>根拠画像と一緒に開く場合は、ZIPを選ぶと相対パスで参照できます。</p>}
-        {format === 'zip' && <p>展開し、index.htmlを開くと同梱の根拠を参照できます。</p>}
+        <p>原本は含めず、素材IDと時刻を記載します。動画・音声の根拠は時刻と理由だけを載せます。</p>
+        {format === 'zip' && <p>本文（index.html・report.md）、knowledge.json、文字起こし、根拠画像（WebP）を収めます。展開してindex.htmlを開くと参照できます。</p>}
         {preview?.error && <p role="status">{preview.error}</p>}
         {items && items.length > 0 && <details><summary>出力対象の知識と版</summary>
           <ul>{items.map((item) => <li key={item.id}>{item.title} · 版 {item.revisionId}</li>)}</ul></details>}

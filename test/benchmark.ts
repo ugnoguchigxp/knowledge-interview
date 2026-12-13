@@ -76,8 +76,8 @@ try {
   const state = store.job(job.id);
   if (state.state !== 'succeeded') throw new Error(state.error || state.state);
   const exported = performance.now();
-  const report = await writeReport(config, store, id, 'local', 'html', {
-    audience: 'review', template: 'interview', includeOriginal: false,
+  const report = await writeReport(config, store, id, 'local', 'zip', {
+    audience: 'review', template: 'interview',
   });
   const exportMs = Math.round(performance.now() - exported);
   await report.cleanup();

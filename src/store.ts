@@ -40,6 +40,7 @@ export class Store {
   providerPermissions(project: string, actor: string) { return this.r.projects.providerPermissions(project, actor); }
   auditTrail(project: string, actor: string) { return this.r.projects.auditTrail(project, actor); }
   allowProvider(project: string, origin: string, kind: ProviderKind) { return this.r.projects.allowProvider(project, origin, kind); }
+  projectContext(project: string) { return this.r.projects.projectContext(project); }
   setProviderPermission(project: string, actor: string, origin: string, kind: ProviderKind, allow: boolean) {
     return this.r.projects.setProviderPermission(project, actor, origin, kind, allow);
   }
@@ -108,6 +109,7 @@ export class Store {
   adoptTranscript(assetId: string, actor: string, id: string, base: string | null) {
     return this.r.transcripts.adoptTranscript(assetId, actor, id, base);
   }
+  adoptGenerated(assetId: string, id: string, base: string) { return this.r.transcripts.adoptGenerated(assetId, id, base); }
   evidence(assetId: string): StoredEvidence[] { return this.r.transcripts.evidence(assetId); }
   evidenceById(id: string): StoredEvidence { return this.r.transcripts.evidenceById(id); }
   addEvidence(item: StoredEvidence) { return this.r.transcripts.addEvidence(item); }
@@ -135,6 +137,7 @@ export class Store {
   terms(project: string) { return this.r.terms.terms(project); }
   organizationTerms() { return this.r.terms.organizationTerms(); }
   approvedTerms(project: string) { return this.r.terms.approvedTerms(project); }
+  proposeTerms(project: string, terms: { spelling: string; alias: string }[]) { return this.r.terms.proposeTerms(project, terms); }
   setTerms(project: string, actor: string, terms: Omit<Term, 'id'>[]) { return this.r.terms.setTerms(project, actor, terms); }
   setOrganizationTerms(project: string, actor: string, terms: Omit<Term, 'id'>[]) { return this.r.terms.setOrganizationTerms(project, actor, terms); }
 

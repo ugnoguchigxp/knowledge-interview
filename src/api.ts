@@ -74,12 +74,10 @@ const daysValue = Type.Integer({ minimum: 1, maximum: 36500 });
 const exportQuery = Type.Object({
   audience: Type.Optional(Type.Enum(['review', 'approved'])),
   template: Type.Optional(Type.Enum(Object.keys(templates))),
-  original: Type.Optional(Type.Literal('yes')),
 }, strict);
-type ExportQuery = { audience?: 'review' | 'approved'; template?: Template; original?: string };
+type ExportQuery = { audience?: 'review' | 'approved'; template?: Template };
 function exportOptions(query: ExportQuery) {
-  return { audience: query.audience || 'approved' as const, template: query.template || 'interview' as const,
-    includeOriginal: query.original === 'yes' };
+  return { audience: query.audience || 'approved' as const, template: query.template || 'interview' as const };
 }
 
 function publicAsset(asset: Asset) {
@@ -603,7 +601,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const report = snapshot(store, req.params.asset, actor(req), exportOptions(req.query));
     return {
       title: report.title, items: report.items.map(({ id, revision }) => ({ id, revisionId: revision.id, title: revision.body.title })),
-      evidenceCount: report.evidence.length, originalIncluded: !!report.originalFile,
+      evidenceCount: report.evidence.length,
     };
   });
   app.get<{ Params: { asset: string; format: Format }; Querystring: ExportQuery }>(

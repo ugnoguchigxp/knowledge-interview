@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createApi } from '../src/api.js';
 import { assetDir, inspectMedia } from '../src/media.js';
 import { processClaim } from '../src/pipeline.js';
+import { run } from '../src/process.js';
 import { Redactor } from '../src/redact.js';
 import { Store } from '../src/store.js';
 import { MemoryVault } from '../src/vault.js';
@@ -155,9 +156,15 @@ test('canary: a registered secret never leaves the vault through the screen pipe
     }
   }
   // 4. 出力物（全形式）
-  for (const format of ['html', 'md', 'json', 'jsonl', 'csv', 'vtt', 'srt', 'docx', 'zip']) {
+  for (const format of ['zip', 'pdf', 'docx']) {
     const response = await get('/api/assets/' + assetId + '/export/' + format + '?audience=review');
     check('export ' + format + ' ' + response.statusCode, response.rawPayload);
+    // ZIP・DOCXは圧縮されるため、展開した中身でも照合する。
+    if (format !== 'pdf' && response.statusCode === 200) {
+      const archive = join(temp.path, 'export.' + format);
+      await writeFile(archive, response.rawPayload);
+      check('export ' + format + ' contents', (await run('unzip', ['-p', archive])).stdout);
+    }
   }
   assert.deepEqual(leaks, []);
 

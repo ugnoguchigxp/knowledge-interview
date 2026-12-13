@@ -217,7 +217,7 @@ test('secret values are write-only and appear in no response, audit row or expor
   // DBを直接書き換えて、保存後に値が紛れ込んだ状態を作る。
   (s.store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
     .prepare('UPDATE revisions SET body=? WHERE id=?').run(JSON.stringify({ ...stored.draft.body, title: leak }), stored.draftId);
-  for (const format of ['html', 'md', 'json', 'jsonl', 'csv', 'docx', 'zip']) {
+  for (const format of ['zip', 'pdf', 'docx']) {
     const response = await s.call('editor', 'GET', '/api/assets/' + s.assetId + '/export/' + format + '?audience=review');
     assert.equal(response.statusCode, 422, format + ' ' + response.payload.slice(0, 120));
     assert.match(response.json().error, /秘密情報/);

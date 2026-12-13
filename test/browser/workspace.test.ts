@@ -154,6 +154,20 @@ test('Chrome reviews and approves real analysis, then opens the offline package 
   await page.getByRole('button', { name: 'この版を承認' }).click();
   await page.getByText('根拠を確認した知識の版を承認しました。').waitFor();
 
+  // 動画と原音はアプリ内で確認する。原音は preload="none" なので読み込みを開始する。
+  for (const kind of ['video', 'audio']) {
+    const duration = await page.locator('.knowledge-body .claim-media').locator(kind).evaluate(async (media: HTMLMediaElement) => {
+      if (!media.readyState) await new Promise<void>((resolve, reject) => {
+        media.addEventListener('loadedmetadata', () => resolve(), { once: true });
+        media.addEventListener('error', () => reject(new Error('根拠を読み込めません。')), { once: true });
+        media.preload = 'metadata';
+        media.load();
+      });
+      return media.duration;
+    });
+    assert.ok(duration > .5, kind);
+  }
+
   const output = process.env.KI_TEST_OUTPUT;
   if (output) {
     await mkdir(output, { recursive: true });
@@ -189,18 +203,12 @@ test('Chrome reviews and approves real analysis, then opens the offline package 
   await report.goto(pathToFileURL(resolve(unzip, 'index.html')).href);
   await report.getByRole('heading', { name: '警報灯 AX-12 が点灯したときの判断' }).waitFor();
   assert.equal(await report.locator('img').first().evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0), true);
-  const mediaTimes = await report.locator('video, audio').evaluateAll(async (elements) => {
-    return Promise.all(elements.map(async (entry) => {
-      const media = entry as HTMLMediaElement;
-      if (!media.readyState) await new Promise<void>((resolve, reject) => {
-        media.addEventListener('loadedmetadata', () => resolve(), { once: true });
-        media.addEventListener('error', () => reject(new Error('同梱メディアを読み込めません。')), { once: true });
-      });
-      return media.duration;
-    }));
-  });
-  assert.equal(mediaTimes.length, 2);
-  assert.ok(mediaTimes.every((duration) => duration > .5));
+  // 公開用の資料では、両方のクリップを原本の時刻と抽出理由からたどれること。
+  assert.equal(await report.locator('video, audio').count(), 0);
+  assert.deepEqual((await report.locator('.claim p').filter({ hasText: /^原本 / }).allTextContents()).sort(), [
+    '原本 00:00:00.450 · 担当者が指定した時刻',
+    '原本 00:00:03.800 · 担当者が指定した時刻',
+  ]);
   await offline.close();
 
   if (processes) {

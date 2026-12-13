@@ -56,7 +56,7 @@ const { positionals, values } = parseArgs({
     actor: { type: 'string', default: 'local' }, mode: { type: 'string', default: 'Fast' },
     consent: { type: 'boolean' }, start: { type: 'string' }, end: { type: 'string' },
     scope: { type: 'string', default: 'all' }, audience: { type: 'string', default: 'approved' },
-    template: { type: 'string', default: 'interview' }, original: { type: 'boolean' }, participant: { type: 'string' },
+    template: { type: 'string', default: 'interview' }, participant: { type: 'string' },
     capture: { type: 'string', default: 'camera' }, kind: { type: 'string' }, origin: { type: 'string', multiple: true },
     'password-only': { type: 'boolean' }, param: { type: 'string', multiple: true }, revision: { type: 'string' },
     headed: { type: 'boolean' }, 'allow-destructive': { type: 'boolean' },
@@ -200,7 +200,7 @@ try {
       if (values.audience !== 'review' && values.audience !== 'approved') throw new Problem(400, '--audience が不正です。');
       if (!Object.hasOwn(templates, values.template)) throw new Problem(400, '--template が不正です。');
       const result = await writeReport(config, store, assetId, actor, format, {
-        audience: values.audience, template: values.template as Template, includeOriginal: !!values.original,
+        audience: values.audience, template: values.template as Template,
       }, vault);
       try { await copyFile(result.path, path, 1); } finally { await result.cleanup(); }
       write({ path, bytes: result.size });

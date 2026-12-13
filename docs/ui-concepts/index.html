@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Knowledge Interview ｜ 画面案</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script defer src="screens.js"></script>
+  <script defer src="viewer.js"></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="#all">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 27 8 16 M12 25 19 10 M21 23 30 3"/></svg>
+      <div>Knowledge Interview<small>画面デザイン案</small></div>
+    </a>
+    <a class="catalog" href="#all">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
+      画面一覧 <span id="total"></span>
+    </a>
+    <nav id="index" aria-label="ドメイン別の画面"></nav>
+    <div class="hint"><kbd>←</kbd><kbd>→</kbd> で画面を移動</div>
+  </aside>
+  <main>
+    <section id="all" hidden>
+      <div class="overview">
+        <div><h1>画面一覧</h1><p id="count"></p></div>
+        <a class="control" href="#timeline">動画編集から見る <span aria-hidden="true">→</span></a>
+      </div>
+      <p class="intro">画像を選ぶと、設計の意図と関連画面が開きます。「リンクを表示」を押すと、クリックできる箇所が青い枠で示されます。</p>
+      <div id="tiles"></div>
+    </section>
+    <section id="detail" aria-label="画面案の詳細">
+      <header>
+        <div class="titles">
+          <div id="domain"></div>
+          <div class="title"><h1 id="name" aria-live="polite">動画編集</h1><span id="type"></span></div>
+        </div>
+        <div class="tools">
+          <button id="links" aria-pressed="false" type="button" title="画面間を移動できる箇所を表示">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
+            リンクを表示
+          </button>
+          <a id="original" href="screens/timeline.png" target="_blank" rel="noopener" title="PNG画像を別タブで開く"><span class="sr-only">PNG画像を別タブで開く</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7m0-7L10 14m0-10H4v16h16v-6"/></svg>
+          </a>
+          <a id="prev" href="#analysis"><span class="sr-only">前の画面</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></a>
+          <span id="position"></span>
+          <a id="next" href="#capture"><span class="sr-only">次の画面</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+        </div>
+      </header>
+      <figure>
+        <div id="preview">
+          <img id="screen" src="screens/timeline.png" alt="動画編集の画面案">
+          <div id="targets"></div>
+        </div>
+        <figcaption>
+          <p id="purpose"></p>
+          <div class="related"><span>関連画面</span><nav id="related" aria-label="関連画面"></nav></div>
+        </figcaption>
+      </figure>
+    </section>
+    <noscript>画面を切り替えるには JavaScript を有効にしてください。各画像は <a href="screens/">screens</a> で開けます。</noscript>
+  </main>
+</body>
+</html>

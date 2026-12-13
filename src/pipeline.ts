@@ -9,6 +9,7 @@ import {
   prepareMedia, sampleFrames, seconds, waveform, type FrameSample, type PreparedMedia,
 } from './media.js';
 import { run } from './process.js';
+import { correctTranscript } from './correction.js';
 import { generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
 import { conditionQuestions, parameterQuestions, runQuestions } from './learning.js';
 import { Redactor } from './redact.js';
@@ -549,6 +550,7 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
     }
 
     let transcript = store.transcript(asset.id, asset.transcriptId);
+    let recognized: string | null = null;
     if (prepared && (job.scope === 'all' || job.scope === 'audio')) {
       const id = await stage('speech', '文字起こし', 30,
         async () => {
@@ -567,6 +569,40 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           return id;
         }, (value) => [value.provider, job.mode === 'Fast' ? undefined : config.secondWhisperModel]);
       if (!transcript) transcript = store.transcript(asset.id, id);
+      recognized = id;
+    }
+    const recognition = recognized ? store.transcript(asset.id, recognized) : null;
+    // 補正は、今回の音声認識の版が採用中のときだけ行う。人が採用した版があれば、再認識の版は候補に留まり、
+    // 補正しても使われないため、送信と費用を省く。
+    const correctable = !!recognition?.segments.length && !!config.correctionModel &&
+      (store.step(job.id, 'correct') !== undefined || store.asset(asset.id).transcriptId === recognition.id);
+    if (recognition?.segments.length && config.correctionModel && !correctable) {
+      notices.push('採用中の文字起こしがあるため、LLMによる補正は省略しました。');
+    }
+    if (recognition && correctable) {
+      const base = recognition;
+      const id = await stage('correct', '文字起こしを文脈で補正', 40, async () => {
+        // プロジェクトの説明と用語も、発話と同じく伏字を通してから送る。
+        const context = redactor.json({ ...store.projectContext(asset.projectId),
+          terms: store.approvedTerms(asset.projectId).map((term) => term.spelling) });
+        const result = await optional(notices, '文字起こしの補正', signal, () => correctTranscript(config,
+          redactor.segments(base.segments).segments, context,
+          (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal));
+        if (result) {
+          notices.push('文字起こしを文脈で補正しました（変更 ' + result.changed + ' 件、安全確認で不採用 ' + result.rejected + ' 件）。');
+          if (result.failedChunks) notices.push('文字起こしの補正で ' + result.failedChunks + ' 区切りの結果を取得できませんでした。');
+        }
+        // モデルの出力も保存の前に伏字を通す。
+        return result?.changed ? { ...result, segments: redactor.segments(result.segments).segments } : null;
+      }, (value) => {
+        if (!value) return null;
+        const corrected = store.addTranscript(asset.id, value.segments, 'LLM補正', base.timeSource, base.id, false);
+        if (value.aliases.length) store.proposeTerms(asset.projectId, value.aliases);
+        // 人が別の版を採用していれば、補正版は候補として残すだけにする。
+        store.adoptGenerated(asset.id, corrected, base.id);
+        return corrected;
+      }, (value) => value ? [config.correctionModel] : []);
+      if (id && transcript?.id === base.id) transcript = store.transcript(asset.id, store.asset(asset.id).transcriptId) ?? transcript;
     }
     if ((job.scope === 'alignment' || (job.scope === 'all' && job.mode === 'High Accuracy')) && transcript?.segments.length && prepared?.audio) {
       const base = transcript;

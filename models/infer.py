@@ -272,7 +272,8 @@ def knowledge_mlx(model_id, messages):
     from mlx_vlm.prompt_utils import apply_chat_template
 
     model, processor = load(model_id)
-    prompt = apply_chat_template(processor, model.config, messages, num_images=0)
+    # 推論型のテンプレート（LFM3-VLなど）は既定で思考を出力し、JSONの前に出力上限を使い切るため止める。
+    prompt = apply_chat_template(processor, model.config, messages, num_images=0, enable_thinking=False)
     return generate(model, processor, prompt=prompt, temperature=0.0, max_tokens=2048).text
 
 
