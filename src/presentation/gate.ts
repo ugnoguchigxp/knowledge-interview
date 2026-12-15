@@ -10,6 +10,17 @@ function showsPeople(scene: Scene, input: GateInput): boolean {
   return evidenceIds.some((id) => input.evidenceKinds.get(id) !== 'audio');
 }
 
+/** 話者が未対応の区間や、配布同意のない声を公開しない。動画編集でも同じ判定を使う。 */
+export function checkVoices(speakers: Iterable<string | null | undefined>, allowed: (id: string) => boolean) {
+  let unlinked = false;
+  let refused = false;
+  for (const participant of speakers) {
+    if (!participant) unlinked = true;
+    else if (!allowed(participant)) refused = true;
+  }
+  return { unlinked, refused };
+}
+
 export function evaluateGate(input: GateInput): GateReport {
   const { revision } = input;
   const problems: GateProblem[] = [];
@@ -31,13 +42,11 @@ export function evaluateGate(input: GateInput): GateReport {
       const label = '場面「' + scene.id + '」';
       // 3. 声の同意
       if (scene.narration?.kind === 'original') {
-        let unlinked = false;
-        let refused = false;
-        for (const segmentId of scene.narration.segmentIds) {
-          const participant = input.segmentSpeakers.get(scene.narration.assetId + ':' + segmentId) ?? null;
-          if (participant === null) unlinked = true;
-          else if (input.consent.get(participant)?.voice !== true) refused = true;
-        }
+        const original = scene.narration;
+        const { unlinked, refused } = checkVoices(
+          original.segmentIds.map(id => input.segmentSpeakers.get(original.assetId + ':' + id)),
+          id => input.consent.get(id)?.voice === true,
+        );
         if (unlinked) add('voice-speaker-unknown', label + 'の原音の話者が参加者に対応付けられていません（同意なしとして扱います）。', scene.id);
         if (refused) add('voice-no-consent', label + 'の原音の話者が、声の配布に同意していません。', scene.id);
       }

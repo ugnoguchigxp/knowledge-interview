@@ -187,12 +187,64 @@ function keyframes(db: Database.Database) {
   `);
 }
 
+/** 版6: 教える題材、素材に結び付ける前のメモ、原本を参照する動画編集。 */
+function teaching(db: Database.Database) {
+  for (const field of ['learners', 'goal', 'about']) addColumn(db, 'projects', field, "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, 'projects', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  db.exec(`
+    CREATE TABLE teaching_notes (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), revision TEXT NOT NULL, body TEXT NOT NULL
+    );
+    CREATE INDEX teaching_project ON teaching_notes(project_id);
+    CREATE TABLE video_edits (
+      id TEXT PRIMARY KEY, asset_id TEXT NOT NULL REFERENCES assets(id), clips TEXT NOT NULL,
+      actor TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX video_edits_asset ON video_edits(asset_id);
+    CREATE TABLE video_approvals (
+      asset_id TEXT PRIMARY KEY REFERENCES assets(id), revision TEXT NOT NULL REFERENCES video_edits(id),
+      id TEXT NOT NULL, faces TEXT NOT NULL, voices TEXT NOT NULL, actor TEXT NOT NULL, approved_at TEXT NOT NULL
+    );
+    CREATE TRIGGER video_source_changed AFTER UPDATE OF capture,screen,transcript_id ON assets
+      WHEN OLD.capture IS NOT NEW.capture OR OLD.screen IS NOT NEW.screen OR OLD.transcript_id IS NOT NEW.transcript_id
+      BEGIN DELETE FROM video_approvals WHERE asset_id=OLD.id; END;
+    CREATE TRIGGER video_speaker_updated AFTER UPDATE OF participant_id ON speaker_links
+      WHEN OLD.participant_id IS NOT NEW.participant_id
+      BEGIN DELETE FROM video_approvals WHERE asset_id=OLD.asset_id; END;
+    CREATE TRIGGER video_speaker_deleted AFTER DELETE ON speaker_links
+      BEGIN DELETE FROM video_approvals WHERE asset_id=OLD.asset_id; END;
+    CREATE TRIGGER video_speaker_added AFTER INSERT ON speaker_links
+      BEGIN DELETE FROM video_approvals WHERE asset_id=NEW.asset_id; END;
+    CREATE TRIGGER video_consent_revoked AFTER UPDATE OF publish_face,publish_voice ON participants
+      WHEN OLD.publish_face > NEW.publish_face OR OLD.publish_voice > NEW.publish_voice
+      BEGIN DELETE FROM video_approvals WHERE
+        (OLD.publish_face > NEW.publish_face AND OLD.id IN (SELECT value FROM json_each(faces))) OR
+        (OLD.publish_voice > NEW.publish_voice AND OLD.id IN (SELECT value FROM json_each(voices))); END;
+    CREATE TRIGGER video_person_deleted AFTER DELETE ON participants
+      BEGIN DELETE FROM video_approvals WHERE OLD.id IN (SELECT value FROM json_each(faces))
+        OR OLD.id IN (SELECT value FROM json_each(voices)); END;
+    CREATE TRIGGER video_secrets_added AFTER INSERT ON secrets
+      BEGIN DELETE FROM video_approvals WHERE asset_id IN (SELECT id FROM assets WHERE project_id=NEW.project_id); END;
+    CREATE TRIGGER video_secrets_removed AFTER DELETE ON secrets
+      BEGIN DELETE FROM video_approvals WHERE asset_id IN (SELECT id FROM assets WHERE project_id=OLD.project_id); END;
+    CREATE TRIGGER video_secrets_changed AFTER UPDATE OF set_at ON secrets
+      BEGIN DELETE FROM video_approvals WHERE asset_id IN (SELECT id FROM assets WHERE project_id=NEW.project_id); END;
+  `);
+}
+
 export const migrations: readonly { version: number; up: (db: Database.Database) => void }[] = [
   { version: 1, up: (db) => { db.exec(baselineSchema); } },
   { version: 2, up: screenOperation },
   { version: 3, up: presentations },
   { version: 4, up: sessions },
   { version: 5, up: keyframes },
+  { version: 6, up: teaching },
+  { version: 7, up: db => db.exec(`
+    CREATE TABLE lecture_sets (
+      asset_id TEXT NOT NULL REFERENCES assets(id), source TEXT NOT NULL, points TEXT NOT NULL,
+      PRIMARY KEY (asset_id, source)
+    );
+  `) },
 ];
 export const latestVersion = migrations.at(-1)!.version;
 

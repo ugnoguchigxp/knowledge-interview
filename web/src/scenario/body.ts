@@ -1,3 +1,4 @@
+import { resultModes } from '../../../src/scenario-parameters.js';
 import type { Evidence, Segment, TextValue } from '../../../src/contracts.js';
 import type {
   Expectation, ScenarioBody, ScenarioItem, ScenarioParameter, Step, StepValue, Target,
@@ -88,6 +89,7 @@ export function reconcile(body: ScenarioBody): ScenarioBody {
     }
   };
   param(body.baseUrl);
+  for (const name of resultModes(body)) param({ kind: 'param', name });
   for (const step of body.steps) {
     param(step.value);
     param(step.url);

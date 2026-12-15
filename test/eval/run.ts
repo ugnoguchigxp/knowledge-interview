@@ -68,9 +68,10 @@ async function readProfile(name: string): Promise<NodeJS.ProcessEnv> {
 
 /** 評価専用の設定。データは実行ごとの場所に置き、秘密情報はメモリーに置く。 */
 function evalConfig(dataDir: string, profile: NodeJS.ProcessEnv = {}): Config {
-  // whisper.cpp の既定の場所はデータディレクトリの下なので、普段の設定から引き継ぐ。
+  // 評価データを分離しても、インストール済みの音声認識と語句時刻のモデルは引き継ぐ。
   const usual = configuration({ ...process.env, ...profile });
   const env: NodeJS.ProcessEnv = { ...process.env, ...profile, KI_DATA_DIR: dataDir, KI_VAULT: 'memory',
+    KI_JA_ASR_DIR: usual.japaneseAsr?.root, KI_JA_ALIGNER: usual.japaneseAsr?.aligner,
     KI_WHISPER_BIN: usual.whisperBin, KI_WHISPER_MODEL: usual.whisperModel };
   delete env.KI_ACCESS_TOKENS;
   delete env.KI_HOST;
@@ -123,7 +124,8 @@ async function gitState() {
 function environment(config: Config) {
   const name = (value: string | undefined) => value ? basename(value) : null;
   return {
-    whisperModel: config.asrUrl ? null : name(config.whisperModel), asr: config.asrUrl ? config.asrModel : 'whisper.cpp',
+    whisperModel: config.asrUrl || config.japaneseAsr ? null : name(config.whisperModel),
+    asr: config.asrUrl ? config.asrModel : config.japaneseAsr ? 'Qwen3-ASR-1.7B / ja-t3-160' : 'whisper.cpp',
     python: !!config.python, temporalModel: config.python ? config.temporalModel : null,
     visionModel: config.visionModel ?? null, alignmentModel: config.alignmentModel ?? null, ocrModel: config.ocrModel ?? null,
     diarizationModel: config.diarizationModel ?? null, embeddingModel: config.embeddingModel ?? null,

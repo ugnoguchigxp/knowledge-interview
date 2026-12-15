@@ -96,8 +96,8 @@ export function param(name: string): string {
 }
 
 /** 許可した接続先以外への遷移（iframeを含む）を止める。about:blank 以外の about:/data: のトップレベル遷移も止める。 */
-export async function guardOrigins(target: Page | BrowserContext): Promise<void> {
-  const allowed = new Set(current().origins.map(originOf).filter(Boolean));
+export async function guardOrigins(target: Page | BrowserContext, policy?: Pick<RuntimeOptions, 'origins' | 'onEvent'>): Promise<void> {
+  const allowed = new Set((policy ?? current()).origins.map(originOf).filter(Boolean));
   await target.route('**/*', async (route) => {
     const request = route.request();
     const frame = (() => { try { return request.frame(); } catch { return null; } })();
@@ -108,7 +108,9 @@ export async function guardOrigins(target: Page | BrowserContext): Promise<void>
     const web = /^https?:/i.test(url);
     const blocked = navigation && (web ? !allowed.has(origin) : topLevel && url !== 'about:blank');
     if (blocked) {
-      emit({ type: 'origin-blocked', origin, topLevel });
+      const event: RuntimeEvent = { type: 'origin-blocked', origin, topLevel };
+      if (policy) policy.onEvent?.(event);
+      else emit(event);
       await route.abort('blockedbyclient');
       return;
     }

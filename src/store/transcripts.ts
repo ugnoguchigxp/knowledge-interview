@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Problem, now } from '../config.js';
-import type { Segment, Transcript, TranscriptInput } from '../contracts.js';
+import { japaneseModel } from '../japanese-asr.js';
+import { isCorrection, type Job, type Segment, type Transcript, type TranscriptInput } from '../contracts.js';
 import { Domain, encode, decode, groupKey } from './shared.js';
 import type { Asset, StoredEvidence } from './types.js';
 
@@ -84,8 +85,30 @@ export class Transcripts extends Domain {
       return this.adoptTranscript(assetId, actor, id, input.base);
     });
   }
-  adoptTranscript(assetId: string, actor: string, id: string, base: string | null) {
-    return this.write(() => this.switchTranscript(this.s.assets.assetFor(assetId, actor, 'editor'), actor, id, base));
+  adoptTranscript(assetId: string, actor: string, id: string, base: string | null, selected?: string[]) {
+    return this.write(() => {
+      const asset = this.s.assets.assetFor(assetId, actor, 'editor');
+      if (!selected) return this.switchTranscript(asset, actor, id, base);
+      const candidate = this.transcript(assetId, id);
+      const current = this.transcript(assetId, base);
+      if (!current || asset.transcriptId !== base || candidate?.parent !== base || !isCorrection(candidate.provider)) {
+        throw new Problem(409, 'この補正案は採用中の版と対応していません。');
+      }
+      const chosen = new Set(selected);
+      const edits = new Map(candidate.segments.map(s => [s.id, s]));
+      let count = 0;
+      const segments = current.segments.map(s => {
+        const edit = edits.get(s.id);
+        if (!edit || edit.text === s.text || edit.startUs !== s.startUs || edit.endUs !== s.endUs) return s;
+        count++;
+        return chosen.delete(s.id) ? edit : s;
+      });
+      if (!selected.length || chosen.size || new Set(selected).size !== selected.length) {
+        throw new Problem(422, '採用する補正案を選んでください。');
+      }
+      const version = count === selected.length ? id : this.addTranscript(assetId, segments, candidate.provider, current.timeSource, base, false);
+      return this.switchTranscript(asset, actor, version, base);
+    });
   }
   /** 解析の工程が作った版を採用する。採用中の版が base のときだけ切り替える。 */
   adoptGenerated(assetId: string, id: string, base: string) {
@@ -124,7 +147,10 @@ export class Transcripts extends Domain {
     }
     // 原音の語りは採用中の発話を参照するため、採用版が変われば確認し直す。
     if (asset.transcriptId !== id) this.s.cascade.invalidatePresentationsWhere(asset.projectId, (revision) => this.s.cascade.usesOriginalVoice(revision, assetId));
+    const rebind = incoming.provider.startsWith(japaneseModel) || isCorrection(incoming.provider);
+    const lectures = rebind && base && base !== id ? this.s.lectures.list(assetId) : [];
     this.exec('UPDATE assets SET transcript_id=? WHERE id=?', id, assetId);
+    if (lectures.length) this.s.lectures.relink(assetId, lectures);
     this.audit(asset.projectId, actor, 'transcript.adopt', id);
     return incoming;
   }
@@ -140,6 +166,31 @@ export class Transcripts extends Domain {
     this.s.assets.asset(item.assetId);
     this.exec('INSERT INTO evidence VALUES (?,?,?)', item.id, item.assetId, encode(item));
     return item;
+  }
+  /** 再抽出で外れた画像は時系列からのみ外し、引用と版履歴は壊さない。 */
+  saveScenes(assetId: string, scenes: StoredEvidence[], section: Job['section']) {
+    return this.write(() => {
+      const asset = this.s.assets.asset(assetId);
+      const inRange = (t: number) => !section || (t >= section.startUs && t <= section.endUs);
+      const current = this.evidence(assetId).filter(e => e.scene && inRange(e.startUs));
+      const prior = new Set(current.map(e => e.id));
+      const keep = new Set<string>();
+      const positions = new Set<string>();
+      for (const entry of scenes) {
+        if (entry.assetId !== assetId || !entry.scene || entry.scene.capture !== asset.capture || entry.kind !== 'image'
+          || !entry.path.endsWith('.webp') || !entry.pts || entry.parentId || !inRange(entry.startUs) || positions.has(entry.pts)) {
+          throw new Problem(409, '場面画像と素材の設定または時刻が一致しません。');
+        }
+        if (asset.keyframeExclusions.some(e => Math.abs(e.timeUs - entry.startUs) <= 500_000)) continue;
+        if (!prior.has(entry.id)) this.addEvidence(entry);
+        keep.add(entry.id);
+        positions.add(entry.pts);
+      }
+      for (const { scene: _scene, ...old } of current) {
+        if (!keep.has(old.id)) this.exec('UPDATE evidence SET info=? WHERE id=?', encode(old), old.id);
+      }
+      return keep.size;
+    });
   }
   detachEvidence(assetId: string, id: string, actor: string) {
     return this.write(() => {
@@ -162,6 +213,9 @@ export class Transcripts extends Domain {
       })));
       // 人が外した場面画像は、再解析で同じフレームから作り直さない（docs/keyframe-vision-plan.md「保存」）。
       const removed = asset.keyframes.filter((keyframe) => keyframe.evidenceId === id);
+      if (evidence.scene && evidence.pts && !removed.length) {
+        this.s.assets.setKeyframeExclusions(assetId, [...asset.keyframeExclusions, { pts: evidence.pts, timeUs: evidence.startUs }]);
+      }
       if (removed.length) {
         this.s.assets.setKeyframes(assetId, asset.keyframes.filter((keyframe) => keyframe.evidenceId !== id));
         this.s.assets.setKeyframeExclusions(assetId, [...asset.keyframeExclusions,

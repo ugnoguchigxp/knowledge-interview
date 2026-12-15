@@ -54,12 +54,13 @@ const { positionals, values } = parseArgs({
   args, allowPositionals: true,
   options: {
     actor: { type: 'string', default: 'local' }, mode: { type: 'string', default: 'Fast' },
+    learners: { type: 'string' }, goal: { type: 'string' }, about: { type: 'string' },
     consent: { type: 'boolean' }, start: { type: 'string' }, end: { type: 'string' },
     scope: { type: 'string', default: 'all' }, audience: { type: 'string', default: 'approved' },
     template: { type: 'string', default: 'interview' }, participant: { type: 'string' },
     capture: { type: 'string', default: 'camera' }, kind: { type: 'string' }, origin: { type: 'string', multiple: true },
     'password-only': { type: 'boolean' }, param: { type: 'string', multiple: true }, revision: { type: 'string' },
-    headed: { type: 'boolean' }, 'allow-destructive': { type: 'boolean' },
+    headed: { type: 'boolean' }, brave: { type: 'boolean' }, 'allow-destructive': { type: 'boolean' },
     navigation: { type: 'string' }, 'start-url': { type: 'string' },
   },
 });
@@ -109,7 +110,8 @@ try {
   const mode = values.mode as Mode;
   if (!modes.includes(mode)) throw new Problem(400, '--mode は Fast、Balanced、High Accuracy のいずれかです。');
   switch (command) {
-    case 'new': write(store.createProject(actor, { name: required(0, 'プロジェクト名') })); break;
+    case 'new': write(store.createProject(actor, { name: required(0, 'プロジェクト名'),
+      learners: values.learners ?? '', goal: values.goal ?? '', about: values.about ?? '' })); break;
     case 'projects': write(store.listProjects(actor)); break;
     case 'assets': write(store.listAssets(required(0, 'プロジェクトID'), actor).map(({ path, ...a }) => a)); break;
     case 'import': {
@@ -117,7 +119,9 @@ try {
       const project = required(0, 'プロジェクトID');
       const file = required(1, '素材ファイル');
       store.access(project, actor, 'editor');
+      if (values.scope !== 'all' && values.scope !== 'media' && values.scope !== 'kt') throw new Problem(400, '取り込み時の --scope は all、kt または media です。');
       const capture = values.capture as CaptureKind;
+      if (values.scope === 'kt' && capture !== 'screen') throw new Problem(400, '--scope kt には --capture screen を指定してください。');
       if (!captureKinds.includes(capture)) throw new Problem(400, '--capture は camera か screen です。');
       // 録画にはURLが写らないため、URLの記録（--navigation）か最初に開いたURL（--start-url）を別に受け取る
       if ((values.navigation || values['start-url']) && capture !== 'screen') throw new Problem(400, '--navigation と --start-url は --capture screen と一緒に指定してください。');
@@ -128,6 +132,8 @@ try {
       if (parsed.problems.length) throw new Problem(400, 'URLの記録を読めません: ' + parsed.problems.slice(0, 5).join(' '));
       const id = randomUUID();
       if ((transcriptExtensions as readonly string[]).includes(extname(file).toLowerCase())) {
+        if (values.scope === 'kt') throw new Problem(400, 'KT の抽出には画面録画を選んでください。');
+        if (values.scope === 'media') throw new Problem(400, '再生準備のみの取り込みには動画か音声を選んでください。');
         const bytes = await transcriptBytes(file);
         const parsed = parseTranscriptFile(basename(file), bytes);
         const path = 'original' + extname(file).toLowerCase();
@@ -145,7 +151,7 @@ try {
       }
       try {
         const input = await ingest(config, id, basename(file), createReadStream(file));
-        const result = store.registerAsset(project, actor, id, input, mode, capture, 'all', parsed.entries);
+        const result = store.registerAsset(project, actor, id, input, mode, capture, values.scope, parsed.entries);
         write({ assetId: result.asset.id, job: result.job });
       } catch (error) {
         await rm(assetDir(config, id), { recursive: true, force: true });
@@ -255,9 +261,11 @@ try {
         if (at < 1) throw new Problem(400, '--param は NAME=VALUE の形式で指定してください。');
         params[entry.slice(0, at)] = entry.slice(at + 1);
       }
-      write(await enqueueVerify(config, store, vault, actor, required(0, 'シナリオID'), {
+      const job = await enqueueVerify(config, store, vault, actor, required(0, 'シナリオID'), {
+        browser: values.brave ? 'brave' : undefined,
         revision: values.revision, parameters: params, headed: !!values.headed, allowDestructive: !!values['allow-destructive'], mode,
-      }));
+      });
+      write(values.brave ? { id: job.id, state: job.state, browser: job.target?.browser } : job);
       break;
     }
     case 'verify-origins': {
@@ -348,11 +356,11 @@ try {
     }
     default:
       process.stdout.write('bun run ki new <name>\nbun run ki projects | assets <project>\nbun run ki import <project> <file> --consent\n'
-        + 'bun run ki work | analyze <asset> --scope <all|audio|visual|knowledge|alignment>\n'
+        + 'bun run ki work | analyze <asset> --scope <all|kt|scenes|lectures|audio|visual|screen|knowledge|alignment>\n'
         + 'bun run ki status|retry|cancel <job>\nbun run ki export <asset> <format> <file> --audience review\nbun run ki search <query>\n'
         + 'bun run ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
         + 'bun run ki secret set <project> <NAME> [--kind secret|sensitive] [--origin URL]... [--password-only] (値は標準入力) | secret list <project>\n'
-        + 'bun run ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
+        + 'bun run ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--brave | --headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
         + 'bun run ki record <project> <URL>\n'
         + 'bun run ki transcript <asset> <teams.vtt|docx> | speakers <asset> | participants <project>\n'
         + 'bun run ki learning <project> <corpus|dialogue|profiles> <file.jsonl> [--participant <id>]\n'

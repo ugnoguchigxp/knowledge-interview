@@ -68,7 +68,7 @@ test('Chrome registers a write-only secret, allows a verify origin and approves 
   const errors: string[] = [];
   const leaks: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const origin = 'http://127.0.0.1:4318';
+  const origin = `http://${config.host}:${config.port}`;
   // 製品ビルドを読み込み、HTTPはリスナーを使わずFastifyのinjectへ渡す。
   await page.route('**/*', async (route) => {
     const req = route.request();

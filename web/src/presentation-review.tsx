@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { canEdit, clock, dateLabel, useRemote, type Role, type Run } from './client.js';
+import { canEdit, clock, dateLabel, useRemote, type Project, type Role, type Run } from './client.js';
 import {
   presentationsUrl, presentationUrl, sceneCount, totalUs, useProjectMaterial,
   type PresentationDetail, type PresentationItem,
@@ -10,7 +10,7 @@ import { renderStateLabel, statusClass, statusLabel } from './presentation/share
 import './presentation.css';
 
 /** プロジェクト画面のタブとして差し込む、解説動画の一覧・作成・レビュー。 */
-export function PresentationsPanel({ projectId, role, run }: { projectId: string; role: Role; run: Run }) {
+export function PresentationsPanel({ projectId, role, run, topic }: { topic?: Project; projectId: string; role: Role; run: Run }) {
   const [version, setVersion] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const editable = canEdit(role);
@@ -41,7 +41,7 @@ export function PresentationsPanel({ projectId, role, run }: { projectId: string
         </li>)}
       </ul>}
     </section>
-    {editable && <CreateForm projectId={projectId} material={material} run={run}
+    {editable && <CreateForm topic={topic} projectId={projectId} material={material} run={run}
       onCreated={(id) => { setVersion((value) => value + 1); setSelected(id); }} />}
   </div>;
 }

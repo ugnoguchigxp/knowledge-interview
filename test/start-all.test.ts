@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import test from 'node:test';
+import { configuration } from '../src/config.js';
 import { defaultSpecs, supervise, workerCount, type ChildSpec } from '../src/start-all.js';
+
+test('既定の待受は127.0.0.1:4518で、KI_PORTで上書きできる', () => {
+  const config = configuration({});
+  assert.equal(config.host, '127.0.0.1');
+  assert.equal(config.port, 4518);
+  assert.equal(configuration({ KI_PORT: '4519' }).port, 4519);
+  assert.equal(configuration({ KI_PORT: '0' }).port, 0);
+});
 
 function node(name: string, script: string): ChildSpec {
   return { name, command: process.execPath, args: ['-e', script] };

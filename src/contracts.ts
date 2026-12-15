@@ -16,13 +16,43 @@ const time = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const strict = { additionalProperties: false };
 
 export const projectInput = Type.Object({
-  name: Type.String({ minLength: 1, maxLength: 150 }),
+  name: Type.String({ minLength: 1, maxLength: 150, pattern: '\\S' }),
+  learners: Type.Optional(Type.String({ maxLength: 200 })),
+  goal: Type.Optional(Type.String({ maxLength: 300 })),
+  about: Type.Optional(Type.String({ maxLength: 1000 })),
   equipment: Type.Optional(Type.String({ maxLength: 200 })),
   site: Type.Optional(Type.String({ maxLength: 200 })),
   process: Type.Optional(Type.String({ maxLength: 200 })),
   tags: Type.Optional(Type.Array(Type.String({ maxLength: 50 }), { maxItems: 20 })),
 }, strict);
 export type ProjectInput = Static<typeof projectInput>;
+export type ProjectContext = Omit<ProjectInput, 'tags'>;
+export const updateProjectInput = Type.Object({
+  base: Type.Integer({ minimum: 1 }), project: projectInput,
+}, strict);
+export const teachingNoteInput = Type.Object({
+  base: Type.Union([identifier, Type.Null()]),
+  quote: Type.String({ maxLength: 2000 }), point: Type.String({ maxLength: 4000 }),
+  reason: Type.String({ maxLength: 2000 }), question: Type.String({ maxLength: 500 }),
+}, strict);
+export type TeachingNoteInput = Static<typeof teachingNoteInput>;
+export type TeachingNote = Omit<TeachingNoteInput, 'base'> & { id: string; revision: string };
+
+export const videoEditInput = Type.Object({
+  base: Type.Union([identifier, Type.Null()]),
+  clips: Type.Array(Type.Object({
+    id: identifier, startUs: time, endUs: time, muted: Type.Boolean(),
+    caption: Type.String({ maxLength: 48, pattern: '^[^\\x00-\\x1f]*$' }),
+  }, strict), { minItems: 1, maxItems: 200 }),
+}, strict);
+export type VideoEditInput = Static<typeof videoEditInput>;
+export type VideoClip = VideoEditInput['clips'][number];
+export type VideoEdit = { id: string; assetId: string; clips: VideoClip[]; createdAt: string; approved: boolean };
+export const videoApprovalInput = Type.Object({
+  revision: identifier, peopleChecked: Type.Literal(true), privacyChecked: Type.Literal(true),
+  faces: Type.Array(identifier, { uniqueItems: true, maxItems: 200 }),
+}, strict);
+export type VideoApprovalInput = Static<typeof videoApprovalInput>;
 
 export const wordSchema = Type.Object({
   text: Type.String({ maxLength: 500 }),
@@ -46,6 +76,7 @@ export const transcriptInput = Type.Object({
 }, strict);
 export type TranscriptInput = Static<typeof transcriptInput>;
 
+export const isCorrection = (provider: string) => provider === 'LLM補正' || provider === '辞書補正';
 export type Transcript = {
   id: string;
   assetId: string;
@@ -82,12 +113,12 @@ export const editKnowledgeSchema = Type.Object({
 export type KnowledgeInput = Static<typeof editKnowledgeSchema>;
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-export const jobScopes = ['all', 'audio', 'visual', 'knowledge', 'alignment', 'screen', 'verify'] as const;
+export const jobScopes = ['all', 'media', 'kt', 'scenes', 'lectures', 'audio', 'correction', 'dictionary', 'visual', 'knowledge', 'alignment', 'screen', 'verify'] as const;
 export type JobScope = (typeof jobScopes)[number];
 /** 検証ジョブの対象。parametersにはsecretの値を入れない。 */
 export type VerifyTarget = {
   scenarioId: string; revisionId: string; parameters: Record<string, string>;
-  headed: boolean; allowDestructive: boolean;
+  headed: boolean; allowDestructive: boolean; browser?: 'brave';
 };
 export type Job = {
   id: string;
@@ -143,7 +174,12 @@ export type MediaInfo = {
   audio: AudioStream | null;
 };
 
+/** 原本の画面変化。代表画像の選定と無関係に、各出現を時刻付きで保存する。 */
+export type SceneKind = 'start' | 'cut' | 'state' | 'typing' | 'scroll' | 'overlay' | 'gradual';
+export type Scene = { kind: SceneKind; capture: CaptureKind; roi: ScreenSettings['roi'] };
 export type Evidence = {
+  /** 設定のある画像は時系列用の WebP。 */
+  scene?: Scene;
   id: string;
   assetId: string;
   kind: 'image' | 'video' | 'audio';
@@ -155,6 +191,24 @@ export type Evidence = {
   reason: string;
   parentId: string | null;
 };
+
+/** ひとつの教えるポイント。発話と画面は原本の開始時刻で一度だけ所属する。 */
+export type LectureDraft = {
+  startUs: number; endUs: number; title: string; note: string; basis: 'multimodal' | 'visual' | 'transcript';
+  segmentIds: string[]; imageIds: string[]; highlights: string[];
+};
+export type Lecture = LectureDraft & {
+  id: string; revision: string; status: 'pending' | 'accepted' | 'edited';
+  suggestion: { title: string; note: string };
+};
+export const lectureReviewInput = Type.Object({
+  base: identifier,
+  correction: Type.Optional(Type.Object({
+    title: Type.String({ minLength: 1, maxLength: 150, pattern: '\\S' }),
+    note: Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S' }),
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type LectureReviewInput = Static<typeof lectureReviewInput>;
 
 export type CandidateGroup = {
   label: string;
@@ -258,9 +312,9 @@ export const screenSettingsSchema = Type.Object({
 
 /**
  * 外部Providerへ送るデータ種別。screen は検証時のARIAスナップショット（テキスト）、
- * frame は実写の静止画、screen-image は画面録画の画像（docs/keyframe-vision-plan.md）。
+ * frame は実写の静止画、screen-image は画面録画の画像、live-screen はログイン後の検証用ブラウザ画像。
  */
-export const providerKinds = ['audio', 'transcript', 'screen', 'narration', 'frame', 'screen-image'] as const;
+export const providerKinds = ['audio', 'transcript', 'screen', 'narration', 'frame', 'screen-image', 'live-screen'] as const;
 export type ProviderKind = (typeof providerKinds)[number];
 
 /** 生成コードの識別子と環境変数名に使う名前。 */
@@ -308,19 +362,34 @@ export type StepValue = Static<typeof stepValueSchema>;
 export const textValueSchema = Type.Union([literalValue, paramValue]);
 export type TextValue = Static<typeof textValueSchema>;
 
-export const expectationKinds = ['visible', 'hidden', 'url', 'text', 'title'] as const;
+/** 録画だけから推定できる条件と、実際のコントロールが必要な条件を区別する。 */
+export const recordingExpectations = ['visible', 'hidden', 'url', 'text', 'title'] as const;
+export const expectationKinds = [...recordingExpectations, 'value', 'selected', 'checked', 'unchecked', 'result'] as const;
 export const expectationSchema = Type.Object({
   kind: Type.Enum(expectationKinds),
   target: Type.Optional(targetSchema),
   /** url/titleは部分一致、textはtarget内（なければページ内）の部分一致。secretは使えない。 */
   text: Type.Optional(textValueSchema),
+  /** result の場合だけ使用。match は対象内で text と完全一致、empty はページ内の空表示と完全一致。 */
+  result: Type.Optional(Type.Object({
+    mode: paramName, emptyText: Type.String({ minLength: 1, maxLength: 200 }),
+  }, strict)),
 }, strict);
 export type Expectation = Static<typeof expectationSchema>;
 
 export const stepSources = ['映像', '発話', '推定', '未確認'] as const;
 /** ステップID。ファイル名・ZIPの項目名・生成コードの注記に使うため、英数字・_・- に限る。 */
 const stepIdentifier = Type.String({ minLength: 1, maxLength: 100, pattern: '^[A-Za-z0-9_-]+$' });
+/** 引き継ぎ時の確認は対象の操作と一緒に版管理する。保留しても他の操作を編集できる。 */
+export const stepReviewSchema = Type.Object({
+  kind: Type.Enum(['start', 'operation', 'decision', 'finish']),
+  prompt: Type.String({ minLength: 1, maxLength: 500 }),
+  state: Type.Enum(['open', 'later', 'answered', 'excluded']),
+}, strict);
+export type StepReview = Static<typeof stepReviewSchema>;
+
 export const stepSchema = Type.Object({
+  review: Type.Optional(stepReviewSchema),
   id: stepIdentifier,
   action: Type.Enum(stepActions),
   target: Type.Optional(targetSchema),
@@ -358,6 +427,8 @@ export const scenarioParameterSchema = Type.Object({
 export type ScenarioParameter = Static<typeof scenarioParameterSchema>;
 
 export const scenarioSchema = Type.Object({
+  /** 検証用ブラウザで実画面と照合して作成した下書きの元区間。 */
+  recordingRange: Type.Optional(Type.Object({ startUs: time, endUs: time }, strict)),
   title: Type.String({ minLength: 1, maxLength: 160 }),
   description: Type.String({ maxLength: 3000 }),
   baseUrl: textValueSchema,

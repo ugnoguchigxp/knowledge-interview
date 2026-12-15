@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { createApi } from '../../src/api.js';
+import { Store } from '../../src/store.js';
+import { productionWeb, temporary, testConfig } from '../fixtures.js';
+import { injectPage } from './in-memory.js';
+
+test('素材一覧から削除を取り消せる。確定すると教えるポイント・教材・件数も更新する', async t => {
+  const temp = await temporary();
+  const config = testConfig(temp.path);
+  const store = new Store(config);
+  const app = createApi(config, store, productionWeb);
+  const browser = await chromium.launch({ executablePath: config.chromium });
+  t.after(async () => { await browser.close(); await app.close(); store.close(); await temp.cleanup(); });
+  const page = await browser.newPage({ viewport: { width: 1240, height: 840 } });
+  page.setDefaultTimeout(5000);
+  const origin = 'http://' + config.host + ':' + config.port;
+  await injectPage(page, app, origin);
+  const errors: string[] = [];
+  const deletes: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (request.method() === 'DELETE') deletes.push(new URL(request.url()).pathname); });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const project = store.createProject('local', { name: '画面の操作' });
+  const shared = store.createProject('owner', { name: '共有プロジェクト' });
+  store.grant(shared.id, 'owner', 'local', 'editor');
+  const transcript = (id: string, name: string) => store.registerTranscriptAsset(id, 'local', randomUUID(),
+    { name, path: 'original.vtt', size: 400, sha256: 'test' }, {
+      segments: [{ id: 's', text: '保存を押します', startUs: 0, endUs: 2e6 }], provider: 'VTT', speakers: [], timeSource: 'VTT', timed: true,
+    }).asset;
+  transcript(shared.id, '共有.vtt');
+  const kept = transcript(project.id, '手順の補足.vtt');
+  const name = '受注登録の操作手順と画面の確認方法.mp4';
+  const { asset } = store.registerAsset(project.id, 'local', randomUUID(), {
+    name, path: 'original.mp4', size: 3e7, sha256: 'video', info: { audio: null, durationUs: 50e6, originUs: 0, format: 'mp4',
+      video: { index: 0, width: 1280, height: 720, startUs: 0, frameRate: '30/1', timeBase: '1/30', codec: 'h264', vfr: false, rotation: 0 } },
+  }, 'Fast', 'screen');
+  store.prepare(asset.id, { playback: 'original.mp4', audio: null, playbackOffsetUs: 0 });
+  const speech = store.addTranscript(asset.id, [{ id: 's', text: '保存を押します', startUs: 0, endUs: 2e6 }], 'test', '原本', null);
+  const item = store.addCandidate(asset.id, speech, { title: '登録を完了する', kind: '手順', conditions: '', questions: [], related: [],
+    claims: [{ text: '保存を押します', source: '発話', segmentIds: ['s'], evidenceIds: [] }] });
+  store.approve(item.id, 'local', item.draft.id);
+  const note = store.saveNote(project.id, 'local', { base: null, quote: '残すメモ', point: '', reason: '', question: '' });
+  await page.goto(origin + '/#p/' + shared.id);
+  await page.getByRole('link', { name: /共有.vtt/ }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /削除/ }).count(), 0);
+  const url = origin + '/#p/' + project.id;
+  await page.goto(url);
+  const remove = button(name + ' を削除');
+  await remove.waitFor();
+  const imported = await page.getByRole('link', { name: /受注登録の操作手順/ }).locator('small').textContent() ?? '';
+  assert.match(imported, /取り込み \d+/);
+  if (process.env.KI_TEST_OUTPUT) await page.screenshot({ path: join(process.env.KI_TEST_OUTPUT, 'assets.png') });
+  await button('動画編集').click();
+  await page.getByLabel('場面の字幕').fill('編集中の字幕');
+  await button('教えるポイント').click();
+  const point = page.getByRole('link', { name: /登録を完了する/ });
+  await point.waitFor();
+  await page.getByLabel('メモの出典を探す素材').selectOption(asset.id);
+  await page.getByLabel('発言・メモ').fill('入力中のメモ');
+  await button('素材').click();
+  await page.setViewportSize({ width: 375, height: 820 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  if (process.env.KI_TEST_OUTPUT) await page.screenshot({ path: join(process.env.KI_TEST_OUTPUT, 'assets-mobile.png') });
+  let prompt = '';
+  page.once('dialog', dialog => { prompt = dialog.message(); void dialog.dismiss(); });
+  await remove.click();
+  assert.ok(prompt.includes(name) && prompt.includes('元に戻せません') && prompt.includes('操作手順'));
+  assert.ok(prompt.includes(imported.slice(imported.indexOf('取り込み'))));
+  assert.equal(page.url(), url);
+  assert.deepEqual(deletes, []);
+  assert.equal(store.items(asset.id).length, 1);
+  await button('動画編集').click();
+  assert.equal(await page.getByLabel('場面の字幕').inputValue(), '編集中の字幕');
+  await button('素材').click();
+  page.once('dialog', dialog => void dialog.accept());
+  await remove.click();
+  await page.getByText('素材と生成情報を削除しました。').waitFor();
+  await remove.waitFor({ state: 'detached' });
+  assert.deepEqual(deletes, ['/api/assets/' + asset.id]);
+  assert.equal(page.url(), url);
+  await button('動画編集').click();
+  await page.getByRole('heading', { name: '編集する動画を選びましょう' }).waitFor();
+  await button('教えるポイント').click();
+  await page.getByText('素材の発言や映像から', { exact: false }).waitFor();
+  assert.equal(await point.count(), 0);
+  assert.equal(await page.getByLabel('発言・メモ').inputValue(), '入力中のメモ');
+  assert.equal(await page.getByRole('link', { name: '出典を付けて下書きにする' }).getAttribute('href'), '#a/' + kept.id + '?note=' + note.id);
+  await button('教材').click();
+  assert.equal(await page.getByRole('link', { name: /資料出力へ/ }).count(), 1);
+  await page.getByRole('navigation', { name: 'メイン' }).getByText('プロジェクト').click();
+  const card = page.getByRole('link', { name: /画面の操作/ });
+  await card.getByText('素材 1', { exact: true }).waitFor();
+  await card.getByText('承認済み 0', { exact: true }).waitFor();
+  await card.click();
+  await page.getByRole('link', { name: /手順の補足.vtt/ }).click();
+  await page.getByText('素材の削除', { exact: true }).click();
+  page.once('dialog', dialog => void dialog.accept());
+  await button('素材を削除').click();
+  await page.getByText('実演や会話を取り込むか', { exact: false }).waitFor();
+  assert.deepEqual(deletes, ['/api/assets/' + asset.id, '/api/assets/' + kept.id]);
+  assert.deepEqual(errors, []);
+});

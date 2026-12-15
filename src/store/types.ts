@@ -4,7 +4,7 @@ import type {
 import type { PreparedMedia } from '../media.js';
 
 export type Project = Required<ProjectInput> & {
-  id: string; role: Role; updatedAt: string; assets: number; knowledge: number; pending: number; processing: number;
+  id: string; version: number; role: Role; updatedAt: string; assets: number; knowledge: number; pending: number; processing: number;
 };
 export type Asset = {
   id: string; projectId: string; name: string; path: string; sha256: string; size: number;

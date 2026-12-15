@@ -19,11 +19,14 @@ function toRender(r: Row): RenderJob {
 
 export class Renders extends Domain {
   purgeRenders(presentationId: string, predicate: (render: Row) => boolean) {
+    const ids: string[] = [];
     for (const render of this.all('SELECT id,audience,revision_id,state FROM renders WHERE presentation_id=?', presentationId)) {
       if (!predicate(render)) continue;
       this.exec('INSERT OR IGNORE INTO render_purge VALUES (?)', render.id);
       this.exec('DELETE FROM renders WHERE id=?', render.id);
+      ids.push(render.id);
     }
+    return ids;
   }
   render(id: string): RenderJob {
     const row = this.one('SELECT * FROM renders WHERE id=?', id);

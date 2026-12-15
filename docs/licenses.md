@@ -29,6 +29,7 @@ Knowledge Interview 本体のソースコードは [MIT License](../LICENSE) で
 | TimeLens2-2B | Apache-2.0、revision `10a779b6ef6fc8ad41367db2d1eb6779ca84995a`。公開モデルから取得してローカルで推論します。[TimeLens2-2B](https://huggingface.co/MCG-NJU/TimeLens2-2B) |
 | Qwen3-VL-4B-Instruct / MLX 4-bit | 基本モデルはApache-2.0。Mac比較はMLX量子化物のrevision `2fd8dacbdb8f1e54b8c005f081ec5bf79c56376b` を使用。[Qwenのモデルカード](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) [MLX量子化物](https://huggingface.co/mlx-community/Qwen3-VL-4B-Instruct-4bit) |
 | Ruri v3 | 310m埋め込みはApache-2.0、revision `18b60fb8c2b9df296fb4212bb7d23ef94e579cd3`。[Ruri v3](https://huggingface.co/cl-nagoya/ruri-v3-310m) |
+| LARM 日本語追加学習版 ja-t3-160 | 提供された `models/ASR-Mac.zip` にアダプター、設定、実行スクリプトを同梱。ZIP内の `licenses/LARM-MIT.txt`、`licenses/Qwen3-ASR-Apache-2.0.txt`、`provenance.json` を参照。基盤重みはセットアップ時に取得します。 |
 | Qwen3-ASR、Forced Aligner、Qwen3-VLの検索モデル | それぞれの公式配布元から利用環境に導入します。[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) [Forced Aligner](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B) [画像検索モデル](https://github.com/QwenLM/Qwen3-VL-Embedding) |
 | VAD、OCR、話者分離 | Silero・PaddleOCR・pyannoteのコードと、個々のモデルの配布条件を分けて確認します。特に話者分離モデルは利用する版と重みのアクセス条件を記録します。[Silero VAD](https://github.com/snakers4/silero-vad) [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) [pyannote](https://github.com/pyannote/pyannote-audio) |
 | 合成評価素材 | `test/fixtures.ts` の台本とFFmpegの図形で生成します。Kyokoの音声はmacOS上で試験時に生成し、生成音声や実写をリポジトリに置きません。実写を追加する場合は利用範囲と同意を素材ごとに記録します。 |

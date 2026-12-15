@@ -9,6 +9,7 @@
     "bun": ">=1.4.4 <2"
   },
   "scripts": {
+    "setup:ja-asr": "bash scripts/setup-ja-asr.sh",
     "setup:whisper": "sh scripts/setup-whisper.sh",
     "dev": "bun run build:web && bun run start:all",
     "build": "bun run typecheck && bun run build:web",
@@ -30,9 +31,11 @@
     "@fastify/multipart": "9.4.0",
     "@fastify/static": "^8.3.0",
     "@hyperframes/producer": "0.10.36",
+    "@playwright/mcp": "0.0.83",
     "archiver": "^7.0.1",
     "better-sqlite3": "13.2.0",
     "docx": "^9.5.3",
+    "eumenes-interact": "file:vendor/interact/eumenes-interact-0.1.3-eumenes.2-a88153a824ec.tgz",
     "fastify": "5.12.8",
     "playwright": "^1.59.0",
     "sharp": "0.35.6",

@@ -16,6 +16,8 @@ export function EditorPanel({ item, edit, rev, detail, time, seek, editable }: {
         <div className="tools"><span className={'badge ' + (item.status === 'approved' ? 'good' : item.status === 'needs_review' ? 'warn' : '')}>
           {statusLabel[item.status]}</span><span className="muted">{originLabel[item.origin]} · 版 {item.draftId}</span></div></div>
       <div className="tools">
+        {!edit.dirty && <a className="button" href={scenarioUrl(item.id) + '/export?audience=review&format=script'}
+          download title="入力例と証拠画像を含めず、変数を残した Playwright プロジェクトを保存します">実行用ZIP（変数付き）</a>}
         <a className="button" href={scenarioUrl(item.id) + '/export?audience=review'} download>レビュー用ZIP</a>
         {item.publishedId ? <a className="button" href={scenarioUrl(item.id) + '/export?audience=approved'} download>公開用ZIP</a>
           : <button type="button" disabled title="承認されると出力できます">公開用ZIP</button>}

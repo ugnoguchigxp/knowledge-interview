@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { createApi } from '../../src/api.js';
+import { processClaim } from '../../src/pipeline.js';
+import { Redactor } from '../../src/redact.js';
+import { Store } from '../../src/store.js';
+import { verifyScenario } from '../../src/verify.js';
+import { multipart, productionWeb, temporary, testConfig } from '../fixtures.js';
+import { makeScreenVideo } from '../screen-fixtures/synthetic.js';
+import { injectPage } from './in-memory.js';
+
+test('取り込み済みの録画から KT を抽出し、保留を再開して Playwright の入力と照合を検証する', { timeout: 120_000 }, async t => {
+  const temp = await temporary();
+  const config = testConfig(temp.path, { KI_VAULT: 'memory' });
+  const store = new Store(config);
+  const app = createApi(config, store, productionWeb);
+  const browser = await chromium.launch({ executablePath: config.chromium });
+  t.after(async () => { await browser.close(); await app.close(); store.close(); await temp.cleanup(); });
+  const page = await browser.newPage({ viewport: { width: 1360, height: 980 } });
+  page.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const origin = 'http://' + config.host + ':' + config.port;
+  const path = await makeScreenVideo(config, temp.path);
+  const file = { name: 'screen.mp4', bytes: await readFile(path) };
+  const p = store.createProject('local', { name: '校正の手順' });
+  const uploaded = await app.inject({ method: 'POST', url: '/api/projects/' + p.id + '/assets?consent=yes&capture=screen&scope=media',
+    ...multipart(file.bytes, file.name) });
+  const id = uploaded.json().asset.id;
+  await processClaim(config, store, store.claim()!);
+  await injectPage(page, app, origin, file);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const submit = button('回答を保存して次へ');
+  await page.goto(origin + '/#a/' + id + '?tab=kt');
+  await button('この録画から KT を抽出').click();
+  await page.getByText('この録画から KT を抽出します。').waitFor();
+  const claim = store.claim()!;
+  assert.equal(claim.scope, 'kt');
+  await processClaim(config, store, claim);
+  assert.equal(store.job(claim.id).state, 'succeeded');
+  await page.reload();
+  await button('レクチャー').click();
+  const timeline = page.getByRole('region', { name: 'レクチャーの確認' });
+  assert((await timeline.locator('.scene-shot').count()) >= 3);
+  const second = timeline.locator('figure').filter({ has: page.getByRole('button', { name: /00:04.*の場面へ移動/ }) }).first();
+  await second.locator('.scene-shot').click();
+  await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) >= 3.9);
+  await second.getByRole('button', { name: '拡大' }).click();
+  const modal = page.getByRole('dialog', { name: '場面の拡大表示' });
+  await modal.waitFor();
+  await modal.locator('img').evaluate(img => (img as HTMLImageElement).decode());
+  await modal.getByRole('button', { name: '閉じる' }).click();
+  assert.match(await timeline.getByRole('link', { name: '時系列 ZIP' }).getAttribute('href') ?? '', /timeline\.zip/);
+  await button('KT・Playwright').click();
+  const code = page.getByLabel('生成されたPlaywrightコード');
+  const start = page.getByLabel('検証環境の開始 URL');
+  await start.waitFor();
+  await button('後で答える').click();
+  await page.getByLabel('手順への反映方法').waitFor();
+  await page.reload();
+  await page.getByText(/1 件保留/).waitFor();
+  await page.getByLabel('手順への反映方法').selectOption('fill');
+  await page.getByLabel('入力欄のラベル').fill('見本番号');
+  await page.getByLabel('実行時の変数名').fill('SAMPLE');
+  await submit.click();
+  await page.getByLabel('確認する表示文字').fill('校正済み');
+  await submit.click();
+  await start.waitFor();
+  await button('コードを見る').click();
+  assert.match((await code.textContent())!, /test\.skip\(/);
+  await button('質問に戻る').click();
+  await start.fill('https://stage.invalid/proof');
+  await submit.click();
+  const spec = (await code.textContent())!;
+  assert.match(spec, /page.goto\("https:\/\/stage.invalid\/proof"\)/);
+  assert.match(spec, /getByLabel\("見本番号".*\.fill\(param\("SAMPLE"\)\)/);
+  assert.match(spec, /getByText\("校正済み".*toBeVisible/);
+  assert.doesNotMatch(spec, /test\.skip\(/);
+  const scenario = store.scenarios(id)[0];
+  assert.equal(store.scenarioRevisions(scenario.id).length, 5);
+  assert.deepEqual(store.verifyOriginList(p.id), []);
+  const zip = await app.inject({ method: 'GET', url: '/api/scenarios/' + scenario.id + '/export?audience=review' });
+  assert.equal(zip.statusCode, 200);
+  assert.equal(zip.rawPayload.subarray(0, 2).toString(), 'PK');
+  const output = await verifyScenario({ config, body: scenario.draft.body, parameters: { SAMPLE: 'demo' },
+    secretPolicies: {}, resolveSecret: async () => null, allowedOrigins: ['https://stage.invalid'], headed: false,
+    allowDestructive: false, redactor: new Redactor([]), recording: {}, outputDir: join(temp.path, 'out'),
+    signal: new AbortController().signal, timeoutMs: 3000,
+    prepare: async context => { await context.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8',
+      body: `<label>見本番号<input oninput="document.querySelector('output').textContent=this.value==='demo'?'校正済み':''"></label><output></output>` })); },
+  });
+  assert.deepEqual(output.results.map(r => r.state), ['passed', 'passed', 'passed']);
+  const fresh = store.createProject('local', { name: '別の画面録画' });
+  await page.goto(origin + '/#p/' + fresh.id);
+  await page.reload();
+  await page.getByLabel('動画・音声ファイル').setInputFiles(path);
+  await page.getByLabel('録画の種類').selectOption('screen');
+  await page.getByLabel('撮影・録音した内容をこのプロジェクトで使う同意を得ています。').check();
+  await button('取り込んで解析').click();
+  await page.getByText('取り込みが完了しました。解析ジョブを登録しました。').waitFor();
+  assert.equal(store.claim()?.scope, 'kt');
+  assert.deepEqual(errors, []);
+});

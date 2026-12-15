@@ -65,7 +65,7 @@ export const Player = forwardRef<PlayerControl, PlayerProps>(function Player({ a
     };
     const video = element instanceof HTMLVideoElement && typeof element.requestVideoFrameCallback === 'function'
       ? element : null;
-    const timeUpdate = () => { if (!video || element.ended) update(element.currentTime); };
+    const timeUpdate = () => { if (!video || element.paused || element.ended) update(element.currentTime); };
     const loaded = () => {
       const target = pendingSeek.current ?? rememberedSeek.current;
       pendingSeek.current = null;
@@ -77,7 +77,8 @@ export const Player = forwardRef<PlayerControl, PlayerProps>(function Player({ a
     let handle: number | undefined;
     if (video) {
       const received: VideoFrameRequestCallback = (_now, metadata) => {
-        update(metadata.mediaTime);
+        // 発話の開始はフレームの途中にもある。停止中のシークを直前のフレーム時刻に戻さない。
+        update(video.paused || video.seeking ? video.currentTime : metadata.mediaTime);
         handle = video.requestVideoFrameCallback(received);
       };
       handle = video.requestVideoFrameCallback(received);

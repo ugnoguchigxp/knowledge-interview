@@ -16,6 +16,7 @@ export function testConfig(path: string, overrides: NodeJS.ProcessEnv = {}): Con
   const local = configuration();
   return configuration({
     KI_DATA_DIR: join(path, 'data'), KI_WHISPER_BIN: local.whisperBin, KI_WHISPER_MODEL: local.whisperModel,
+    KI_JA_ASR_DIR: local.japaneseAsr?.root, KI_JA_ALIGNER: local.japaneseAsr?.aligner,
     KI_CHROMIUM: local.chromium, ...overrides,
   });
 }
@@ -24,9 +25,9 @@ export function hasJapaneseAudio() {
   return process.platform === 'darwin' || !!process.env.KI_TEST_JAPANESE_AUDIO;
 }
 
-export function hasWhisper() {
+export function hasLocalAsr() {
   const config = configuration();
-  return existsSync(config.whisperBin) && existsSync(config.whisperModel);
+  return !!config.japaneseAsr || (existsSync(config.whisperBin) && existsSync(config.whisperModel));
 }
 
 export async function syntheticInput(config: Config, path: string, options: { duration?: number; vertical?: boolean; noAudio?: boolean } = {}) {

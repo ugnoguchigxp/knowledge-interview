@@ -22,6 +22,8 @@ export type KeyframeSelection = {
 };
 
 export type KeyframeOptions = {
+  /** 代表画像の重複排除・枚数制限の前に、検出した各変化を記録する。 */
+  onChange?: (frame: FrameSample, cause: KeyframeCause) => void;
   durationUs: number;
   perMinute: number;
   max: number;
@@ -176,6 +178,7 @@ export function selectKeyframes(frames: FrameSample[], options: KeyframeOptions)
     if (!trigger) { i++; continue; }
     const { index, windowEnd, calm } = settle(rangeFrames, i, settleUs);
     const chosen = rangeFrames[index];
+    options.onChange?.(chosen, trigger.cause);
     place(chosen, trigger.cause, trigger.strength);
     lastHash = hashOf(chosen);
     // 落ち着いて採れたときはその次から、落ち着かなかったときは窓の終わりまで読み飛ばす。

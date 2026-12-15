@@ -11,10 +11,10 @@ const templates = {
 } as const;
 const formats = { zip: 'Knowledge Package（ZIP）', pdf: 'PDF', docx: 'Word（DOCX）' } as const;
 
-export function Documents({ detail, run, refresh }: { detail: Detail; run: Run; refresh: () => void }) {
+export function Documents({ detail, run, refresh, training }: { training?: boolean; detail: Detail; run: Run; refresh: () => void }) {
   const editable = canEdit(detail.role);
   const [audience, setAudience] = useState<'approved' | 'review'>(editable ? 'review' : 'approved');
-  const [template, setTemplate] = useState<keyof typeof templates>('interview');
+  const [template, setTemplate] = useState<keyof typeof templates>(training ? 'training' : 'interview');
   const [format, setFormat] = useState<keyof typeof formats>('zip');
   const review = audience === 'review' && editable;
   const endpoint = assetUrl(detail.asset.id);
@@ -40,6 +40,7 @@ export function Documents({ detail, run, refresh }: { detail: Detail; run: Run; 
       </div>
       <div className="document-inclusion">
         {items && <strong>{review ? 'レビュー対象 ' : '承認済み '}{items.length} 件 · 根拠 {preview?.value?.evidenceCount} 件</strong>}
+        {template === 'training' && <p>未解決の質問と本人への追加質問は含めません。</p>}
         <p>原本は含めず、素材IDと時刻を記載します。動画・音声の根拠は時刻と理由だけを載せます。</p>
         {format === 'zip' && <p>本文（index.html・report.md）、knowledge.json、文字起こし、根拠画像（WebP）を収めます。展開してindex.htmlを開くと参照できます。</p>}
         {preview?.error && <p role="status">{preview.error}</p>}

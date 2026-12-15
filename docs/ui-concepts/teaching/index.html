@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>教える題材から始める ｜ Knowledge Interview 画面案</title>
+  <link rel="stylesheet" href="studio.css">
+  <style>body { margin: 0; background: light-dark(#f3f6f5, #111c20); }</style>
+</head>
+<body>
+<div id="ki-studio" lang="ja">
+  <header class="ks-head">
+    <div class="ks-brand">
+      <svg width="26" height="26" viewBox="0 0 30 30" aria-hidden="true"><path d="M2 24 7 14 M11 22 17 9 M20 20 28 4" stroke="currentColor" stroke-width="4"/></svg>
+      Knowledge <span>Interview</span>
+    </div>
+    <small>画面案・再読み込みでリセット</small>
+  </header>
+  <main>
+    <section id="ks-start" aria-label="プロジェクトの作成">
+      <h1 id="ks-heading">新規プロジェクト</h1>
+      <div class="ks-start-grid">
+        <form id="ks-project" class="ks-stack" aria-label="教える題材">
+          <label><span>何を教えますか？ <b class="ks-required">必須</b></span>
+            <input name="name" placeholder="例　パン生地の発酵の見極め方" maxlength="150" required>
+            <small>題材がプロジェクト名になります。後から変更できます。</small>
+          </label>
+          <label><span>誰に教えますか？ <small>任意</small></span>
+            <input name="learners" placeholder="例　初めて自宅でパンを焼く人" maxlength="200">
+          </label>
+          <label><span>何ができるようになってほしいですか？ <small>任意</small></span>
+            <input name="goal" placeholder="例　生地の膨らみを見て次に進める" maxlength="300">
+          </label>
+          <details>
+            <summary>タグや補足を追加</summary>
+            <label>タグ<input name="tags" placeholder="パン作り、発酵" maxlength="500"></label>
+            <label>補足<textarea name="about" rows="2" placeholder="道具、場所、前提知識など" maxlength="1000"></textarea></label>
+          </details>
+          <div class="ks-row">
+            <button class="ks-primary" id="ks-create" type="submit">プロジェクトを作成 <span aria-hidden="true">→</span></button>
+            <button id="ks-cancel" type="button" hidden>キャンセル</button>
+          </div>
+        </form>
+        <aside id="ks-examples" aria-label="題材の例">
+          <h2>サンプルを開く</h2>
+          <button type="button" id="ks-art" class="ks-art">
+            <video id="ks-cover" src="mountains.webm" muted playsinline preload="auto" aria-hidden="true"></video>
+            <span class="ks-badge">実演動画　00:24</span>
+            <strong>遠い山と近い山の描き分け</strong>
+            <span class="ks-action">動画編集を試す <span aria-hidden="true">→</span></span>
+          </button>
+          <button type="button" id="ks-talk" class="ks-talk">
+            <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 3 21V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2zM7 8h10M7 12h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <span><strong>お客さまに声をかけるタイミング</strong><span class="ks-action">発言からポイントを整理する →</span></span>
+          </button>
+        </aside>
+      </div>
+      <section id="ks-recent" hidden>
+        <h2>この画面で作ったプロジェクト</h2>
+        <div class="ks-stack" id="ks-list"></div>
+      </section>
+    </section>
+
+    <section id="ks-work" aria-label="プロジェクト" hidden>
+      <button type="button" id="ks-home" class="ks-plain">← プロジェクト</button>
+      <div class="ks-row ks-between">
+        <h1 id="ks-title">プロジェクト</h1>
+        <button type="button" id="ks-info" class="ks-plain">題材を編集</button>
+      </div>
+      <p id="ks-purpose"></p>
+      <nav id="ks-tabs" aria-label="作業を選択">
+        <button type="button" data-page="assets">素材</button>
+        <button type="button" data-page="editor">動画編集</button>
+        <button type="button" data-page="points">教えるポイント</button>
+        <button type="button" data-page="lesson">教材プレビュー</button>
+      </nav>
+      <p role="status" id="ks-message"></p>
+      <section id="ks-assets" class="ks-columns">
+        <div class="ks-stack">
+          <h2>動画・画面録画</h2>
+          <div id="ks-upload" class="ks-stack">
+            <label>この端末から動画を選ぶ<input type="file" accept="video/*" id="ks-file"></label>
+            <small>試作では利用の同意を得た動画を1本、ブラウザ内で試せます。ファイルは送信しません。</small>
+            <p id="ks-error" role="alert"></p>
+          </div>
+          <div id="ks-original" class="ks-stack" hidden>
+            <strong id="ks-filename"></strong>
+            <!-- biome-ignore lint/a11y/useMediaCaption: 無音の作例または字幕ファイルのない端末内の原本を確認するためのプレイヤー -->
+            <video controls playsinline id="ks-raw" aria-label="原本の動画" preload="metadata"></video>
+            <button type="button" id="ks-to-editor" class="ks-primary">動画編集を開く →</button>
+          </div>
+        </div>
+        <form id="ks-words" class="ks-stack">
+          <h2>発言・メモ</h2>
+          <label>教える人の言葉や実演中に気づいたこと
+            <textarea id="ks-quote" required maxlength="2000" rows="5" placeholder="例　時計だけで決めずに、生地の膨らみも見るんです。"></textarea>
+          </label>
+          <button type="submit">この内容からポイントを整理する →</button>
+        </form>
+      </section>
+      <section id="ks-editor" hidden>
+        <div id="ks-empty" class="ks-stack">
+          <h2>動画を短くまとめる</h2>
+          <p>動画を選ぶと、必要な場面を切り出して並べたり、字幕を付けたりできます。</p>
+          <button type="button" id="ks-find" class="ks-primary">素材から動画を選ぶ →</button>
+        </div>
+        <div id="ks-cut" hidden>
+          <div id="ks-monitor">
+            <div class="ks-screen">
+              <!-- biome-ignore lint/a11y/useMediaCaption: 編集中の字幕を原本のシークに合わせて直下の要素に表示する -->
+              <video playsinline id="ks-film" aria-label="編集版の動画" preload="auto"></video>
+              <span id="ks-sub"></span>
+            </div>
+            <div class="ks-row ks-times">
+              <button type="button" id="ks-play">▶ 再生</button>
+              <span>編集版 <b id="ks-current"></b> / <span id="ks-total"></span></span>
+              <button type="button" id="ks-source">原本 <span id="ks-clock"></span> ↗</button>
+            </div>
+          </div>
+          <label id="ks-seek-label"><span>編集版の再生位置</span><input id="ks-seek" type="range" min="0" step="1" value="0"></label>
+          <div id="ks-track"></div>
+          <div class="ks-row ks-cuts">
+            <button type="button" id="ks-split">
+              <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 12 12M8 16 20 4"/></svg>
+              ここで分割
+            </button>
+            <button type="button" id="ks-left">← 前へ</button>
+            <button type="button" id="ks-right">後ろへ →</button>
+            <button type="button" id="ks-remove">場面を外す</button>
+            <button type="button" id="ks-undo">↶ 元に戻す</button>
+          </div>
+          <small id="ks-hint">原本は変わりません。再生位置を場面の途中に合わせると分割できます。</small>
+          <form id="ks-inspector" class="ks-stack">
+            <h2 id="ks-selected">選択中の場面</h2>
+            <div class="ks-pair">
+              <label>開始（原本・秒）<input type="number" id="ks-in" min="0" step="0.001" required></label>
+              <label>終了（原本・秒）<input type="number" id="ks-out" min="0" step="0.001" required></label>
+            </div>
+            <label>この場面の字幕<input id="ks-text" maxlength="60" placeholder="字幕を追加"></label>
+            <div class="ks-row ks-between">
+              <label class="ks-check"><input type="checkbox" id="ks-mute">消音</label>
+              <button type="button" id="ks-revert" hidden>取消</button>
+              <button type="submit" id="ks-apply" disabled>変更を適用</button>
+            </div>
+            <p id="ks-invalid" role="alert"></p>
+            <button type="button" class="ks-primary" id="ks-link">この場面を出典にする →</button>
+          </form>
+        </div>
+      </section>
+      <section id="ks-points" class="ks-columns" hidden>
+        <form class="ks-stack" id="ks-draft">
+          <h2>伝えたいことを残す</h2>
+          <div id="ks-citation"></div>
+          <label>教えるポイント<textarea required id="ks-point" rows="3" maxlength="800" placeholder="どんなときに、何をしますか？"></textarea></label>
+          <label>理由や例外（任意）<textarea id="ks-why" rows="2" maxlength="600"></textarea></label>
+          <label>本人への質問（任意）<textarea id="ks-question" rows="2" maxlength="500" placeholder="質問は教材に載せず、確認用に残します。"></textarea></label>
+          <div class="ks-row">
+            <button type="submit" id="ks-add" class="ks-primary">教材の下書きに追加</button>
+            <button type="button" id="ks-discard" class="ks-plain">入力をクリア</button>
+          </div>
+        </form>
+        <div class="ks-stack">
+          <h2>整理したポイント</h2>
+          <div id="ks-saved"></div>
+          <button type="button" id="ks-review">教材プレビューへ →</button>
+        </div>
+      </section>
+      <section id="ks-lesson" class="ks-stack" hidden>
+        <h2>教材の下書き</h2>
+        <small id="ks-pending"></small>
+        <div id="ks-document"></div>
+        <p>本体での公開用の資料・解説動画には、出典を確認して承認した知識を使います。試作ではプレビューまでです。</p>
+        <button type="button" id="ks-return">教えるポイントに戻る</button>
+      </section>
+    </section>
+  </main>
+</div>
+<script src="timeline.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

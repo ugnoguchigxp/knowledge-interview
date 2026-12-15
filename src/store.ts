@@ -2,8 +2,8 @@ import type Database from 'better-sqlite3';
 import type { Config } from './config.js';
 import type {
   CandidateGroup, CaptureKind, DocumentLayout, Job, JobScope, JobState, Keyframe, KeyframeExclusion, KnowledgeBody, KnowledgeInput, KnowledgeItem,
-  KnowledgeRevision, MediaInfo, Mode, ProjectInput, ProviderKind, Role, ScenarioBody, ScenarioInput, ScenarioItem,
-  NavigationEntry, ScenarioRevision, ScenarioRun, ScreenSettings, Segment, SecretInfo, SecretInfoInput, StageRun,
+  KnowledgeRevision, LectureDraft, LectureReviewInput, MediaInfo, Mode, ProjectInput, ProviderKind, Role, ScenarioBody, ScenarioInput, ScenarioItem,
+  TeachingNoteInput, VideoEditInput, VideoApprovalInput, NavigationEntry, ScenarioRevision, ScenarioRun, ScreenSettings, Segment, SecretInfo, SecretInfoInput, StageRun,
   StepRunResult, Transcript, TranscriptInput, VerifyTarget,
 } from './contracts.js';
 import type { PreparedMedia } from './media.js';
@@ -35,6 +35,14 @@ export class Store {
 
   listProjects(actor: string): Project[] { return this.r.projects.listProjects(actor); }
   createProject(actor: string, input: ProjectInput): Project { return this.r.projects.createProject(actor, input); }
+  updateProject(id: string, actor: string, base: number, input: ProjectInput) {
+    return this.r.projects.updateProject(id, actor, base, input);
+  }
+  teachingNotes(project: string, actor: string) { return this.r.projects.teachingNotes(project, actor); }
+  saveNote(project: string, actor: string, input: TeachingNoteInput, id?: string) { return this.r.projects.saveNote(project, actor, input, id); }
+  deleteNote(project: string, actor: string, id: string, revision: string) {
+    this.r.projects.deleteNote(project, actor, id, revision);
+  }
   grant(project: string, owner: string, actor: string, role: Role) { return this.r.projects.grant(project, owner, actor, role); }
   members(project: string, actor: string) { return this.r.projects.members(project, actor); }
   providerPermissions(project: string, actor: string) { return this.r.projects.providerPermissions(project, actor); }
@@ -50,6 +58,13 @@ export class Store {
   }
   recordExport(project: string, actor: string, action: string, entity: string) {
     return this.r.projects.recordExport(project, actor, action, entity);
+  }
+
+  videoEdit(assetId: string, actor: string) { return this.r.videoEdits.videoEdit(assetId, actor); }
+  saveVideoEdit(assetId: string, actor: string, input: VideoEditInput) { return this.r.videoEdits.saveVideoEdit(assetId, actor, input); }
+  approveVideoEdit(assetId: string, actor: string, input: VideoApprovalInput) { return this.r.videoEdits.approveVideoEdit(assetId, actor, input); }
+  videoForExport(assetId: string, actor: string, revision: string, audience: 'review' | 'approved') {
+    return this.r.videoEdits.forExport(assetId, actor, revision, audience);
   }
 
   listAssets(project: string, actor: string): Asset[] { return this.r.assets.listAssets(project, actor); }
@@ -112,12 +127,21 @@ export class Store {
     return this.r.transcripts.addTranscript(assetId, segments, provider, timeSource, parent, adoptInitial);
   }
   saveTranscript(assetId: string, actor: string, input: TranscriptInput) { return this.r.transcripts.saveTranscript(assetId, actor, input); }
-  adoptTranscript(assetId: string, actor: string, id: string, base: string | null) {
-    return this.r.transcripts.adoptTranscript(assetId, actor, id, base);
+  adoptTranscript(assetId: string, actor: string, id: string, base: string | null, selected?: string[]) {
+    return this.r.transcripts.adoptTranscript(assetId, actor, id, base, selected);
   }
   adoptGenerated(assetId: string, id: string, base: string) { return this.r.transcripts.adoptGenerated(assetId, id, base); }
   evidence(assetId: string): StoredEvidence[] { return this.r.transcripts.evidence(assetId); }
   evidenceById(id: string): StoredEvidence { return this.r.transcripts.evidenceById(id); }
+  saveScenes(asset: string, scenes: StoredEvidence[], section: Job['section']) {
+    return this.r.transcripts.saveScenes(asset, scenes, section);
+  }
+  lectureSource(id: string) { return this.r.lectures.source(id); }
+  lectures(id: string) { return this.r.lectures.list(id); }
+  saveLectures(id: string, source: string, drafts: LectureDraft[]) { return this.r.lectures.save(id, source, drafts); }
+  reviewLecture(id: string, actor: string, point: string, input: LectureReviewInput) {
+    return this.r.lectures.review(id, actor, point, input);
+  }
   addEvidence(item: StoredEvidence) { return this.r.transcripts.addEvidence(item); }
   detachEvidence(assetId: string, id: string, actor: string) { return this.r.transcripts.detachEvidence(assetId, id, actor); }
 

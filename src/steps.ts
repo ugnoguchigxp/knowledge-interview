@@ -6,9 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Value } from 'typebox/value';
+import { destructivePattern } from './operation-safety.js';
+export { destructivePattern } from './operation-safety.js';
 import { Problem, type Config } from './config.js';
 import {
-  expectationKinds, expectationSchema, stepSchema, targetCoreSchema, type Expectation, type Keyframe, type Mode,
+  recordingExpectations, expectationSchema, stepSchema, targetCoreSchema, type Expectation, type Keyframe, type Mode,
   type NavigationEntry, type ProviderKind, type ScenarioBody, type ScreenSettings, type Segment, type Step, type Target,
 } from './contracts.js';
 import { containedPath, extractFrames, ffmpegBase, type FrameSample } from './media.js';
@@ -30,8 +32,6 @@ export type OcrLine = { text: string; box: [number, number, number, number]; sco
 
 const norm = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
 
-/** 削除・送信・確定・購入・支払い・承認など、取り消しにくい操作を示す語。 */
-export const destructivePattern = /削除|消去|送信|確定|購入|支払|決済|承認|却下|解約|発注|注文|\b(?:delete|remove|submit|confirm|purchase|pay|approve|reject|send|order|checkout)\b/i;
 const mutating = new Set(['click', 'dblclick', 'press', 'select', 'check', 'uncheck', 'dialog']);
 
 /** S6: モデルや規則の推定を、前後画像のOCRと接続先で検査する。満たさなければ source を '未確認' にする。 */
@@ -74,7 +74,31 @@ export function groundStep(step: Step, before: OcrLine[], after: OcrLine[], orig
   };
 }
 
+/** 冒頭・末尾と各時間帯の代表を先に確保し、空いた枠は残りの変化に分配する。 */
+export function selectTransitions<T extends Pick<ScreenTransition, 'startUs' | 'typing' | 'clickAt'>>(rows: T[], limit: number): T[] {
+  if (rows.length <= limit) return rows;
+  if (limit < 2) return rows.slice(0, Math.max(0, limit));
+  const selected = new Set([0, rows.length - 1]);
+  const buckets = new Map<number, number>();
+  const duration = rows.at(-1)!.startUs - rows[0].startUs + 1;
+  const rank = (i: number) => Number(rows[i].typing) * 2 + Number(!!rows[i].clickAt);
+  if (limit > 2) {
+    for (let i = 1; i < rows.length - 1; i++) {
+      const bucket = Math.floor((rows[i].startUs - rows[0].startUs) / duration * (limit - 2));
+      const current = buckets.get(bucket);
+      if (current === undefined || rank(i) > rank(current)) buckets.set(bucket, i);
+    }
+  }
+  for (const index of buckets.values()) selected.add(index);
+  const rest = rows.map((_, i) => i).filter(i => !selected.has(i));
+  const room = limit - selected.size;
+  for (let i = 0; i < room; i++) selected.add(rest[Math.floor((i + 0.5) * rest.length / room)]);
+  return rows.filter((_, i) => selected.has(i));
+}
+
 export type ScreenAnalysisInput = {
+  /** 同じ解析で時系列画像を作る場合はサンプリング結果を共有する。 */
+  sample?: import('./screen.js').ScreenSample;
   config: Config;
   asset: Asset;
   settings: ScreenSettings;
@@ -95,7 +119,7 @@ export type ScreenAnalysisInput = {
   authorize: (origin: string, kind: ProviderKind) => void;
   /** 画像の文字読み取り。省略時は config.python と config.ocrModel のローカルモデル。試験で差し替える。 */
   ocr?: (paths: string[]) => Promise<OcrLine[][]>;
-  /** 区間を指定した再解析。場面画像はこの区間の中だけで選ぶ。 */
+  /** 区間を指定した再解析。手順と場面画像をこの区間から選ぶ。 */
   section?: { startUs: number; endUs: number } | null;
 };
 
@@ -479,7 +503,7 @@ export function parseModelStep(raw: unknown, redactor: Redactor): Pick<Step, 'ac
   if (!Array.isArray(raw.expect) || raw.expect.length > 5) return null;
   for (const entry of raw.expect) {
     if (!isRecord(entry) || typeof entry.text !== 'string' || !entry.text.trim() || typeof entry.kind !== 'string' ||
-        !(expectationKinds as readonly string[]).includes(entry.kind) || Object.keys(entry).some((key) => key !== 'kind' && key !== 'text')) return null;
+        !(recordingExpectations as readonly string[]).includes(entry.kind) || Object.keys(entry).some((key) => key !== 'kind' && key !== 'text')) return null;
     const text = redactor.text(entry.text.trim()).slice(0, 200);
     const expectation = entry.kind === 'visible' || entry.kind === 'hidden'
       ? { kind: entry.kind, target: { text } } : { kind: entry.kind, text: { kind: 'literal', text } };
@@ -630,17 +654,19 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{
   const info = asset.info;
   const video = info.video;
   if (!video) throw new Problem(422, '映像トラックがありません。');
-  const sample = await sampleScreen(config, original, info, settings, signal);
+  const sample = input.sample ?? await sampleScreen(config, original, info, settings, signal);
   signal.throwIfAborted();
   const imageSize = sample.roi ?? displaySize(video);
   const toUnit = (box: Box): NBox => ({ x: clamp(box.x / sample.width), y: clamp(box.y / sample.height),
     w: clamp(box.width / sample.width), h: clamp(box.height / sample.height) });
 
-  let transitions = sample.transitions.filter((transition) => !transition.scroll);
-  if (transitions.length < sample.transitions.length) notices.push('スクロールだけの画面変化 ' + (sample.transitions.length - transitions.length) + ' 件は手順に含めませんでした。');
-  if (transitions.length > ASSEMBLY.maxTransitions) {
-    notices.push('画面の変化が' + ASSEMBLY.maxTransitions + '件を超えたため、先頭の' + ASSEMBLY.maxTransitions + '件だけを手順にしました。');
-    transitions = transitions.slice(0, ASSEMBLY.maxTransitions);
+  const section = input.section;
+  const inRange = sample.transitions.filter(t => !section || (t.startUs < section.endUs && t.endUs >= section.startUs));
+  const candidates = inRange.filter(t => !t.scroll);
+  if (candidates.length < inRange.length) notices.push('スクロールだけの画面変化 ' + (inRange.length - candidates.length) + ' 件は手順に含めませんでした。');
+  const transitions = selectTransitions(candidates, ASSEMBLY.maxTransitions);
+  if (candidates.length > transitions.length) {
+    notices.push('画面変化 ' + candidates.length + ' 件から対象区間全体にわたって ' + transitions.length + ' 件を選びました。省略された操作を確認してください。');
   }
   const temporary: string[] = [];
   const evidence: StoredEvidence[] = [];

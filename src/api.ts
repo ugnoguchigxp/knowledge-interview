@@ -1,30 +1,33 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { rm, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import files from '@fastify/static';
 import { Type, type Static } from 'typebox';
 import { Problem, messageOf, type Config } from './config.js';
 import {
-  captureKinds, editKnowledgeSchema, editScenarioSchema, jobScopes, modes, paramNamePattern, projectInput, providerKinds, roles,
+  captureKinds, editKnowledgeSchema, editScenarioSchema, jobScopes, lectureReviewInput, modes, paramNamePattern, projectInput, providerKinds, roles, teachingNoteInput, updateProjectInput,
   screenSettingsSchema, secretInfoInput, secretValueInput, transcriptInput,
   type CaptureKind, type DocumentLayout, type Evidence, type KnowledgeInput, type Mode, type ProjectInput, type ProviderKind,
   type Role, type ScenarioInput, type SecretInfoInput, type TranscriptInput,
 } from './contracts.js';
 import { lintScenario } from './codegen.js';
-import { formats, generateScenario, guardSecrets, snapshot, templates, writeReport, writeScenario, type Format, type Template } from './export.js';
+import { formats, generateScenario, guardSecrets, snapshot, templates, writeReport, writeScenario, writeTimeline, type Format, type Template } from './export.js';
 import {
   assetDir, containedPath, cutClip, cutOriginalAudio, ffmpegBase, frameAt, framePosition, ingest, waveform,
 } from './media.js';
 import { run } from './process.js';
 import { localModel } from './providers.js';
+import { registerVideoRoutes } from './video-api.js';
+import { registerDraftRoutes, type DraftTools } from './playwright-draft/api.js';
 import { registerPeopleRoutes } from './people-api.js';
 import { invalidateSecretExposure } from './presentation/facts.js';
 import { registerPresentationRoutes } from './presentation/api.js';
-import { assetCacheDir } from './presentation/assets.js';
-import { enqueueVerify } from './pipeline.js';
+import { purgeFiles } from './purge.js';
+import { enqueueVerify, ktModelConfig } from './pipeline.js';
+import { localCorrectionModel } from './correction.js';
 import { detectRoi } from './screen.js';
 import type { Asset, SearchHit, Store, StoredEvidence, Term } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
@@ -41,6 +44,7 @@ const section = Type.Object({ startUs: clock, endUs: clock }, strict);
 const jobInput = Type.Object({
   mode: modeSchema,
   // verify は対象（シナリオ・版・パラメータ）が必要なため、専用の経路（/api/scenarios/:scenario/verify）からだけ追加できる。
+  base: Type.Optional(stringId),
   scope: Type.Optional(Type.Union(jobScopes.filter((value) => value !== 'verify').map((value) => Type.Literal(value)))),
   section: Type.Optional(section),
 }, strict);
@@ -67,11 +71,14 @@ const originPattern = '^https?://[^/\\s?#@]+$';
 const originList = (limit: number) => Type.Array(Type.String({ pattern: originPattern, maxLength: 200 }), { maxItems: limit, uniqueItems: true });
 const secretName = Type.String({ pattern: paramNamePattern });
 const verifyInput = Type.Object({
+  browser: Type.Optional(Type.Literal('brave')),
   revision: stringId,
   parameters: Type.Record(secretName, Type.String({ maxLength: 2000 }), { maxProperties: 60 }),
   headed: Type.Boolean(), allowDestructive: Type.Boolean(), mode: Type.Optional(modeSchema),
 }, strict);
-const scenarioExportQuery = Type.Object({ audience: Type.Optional(Type.Enum(['review', 'approved'])) }, strict);
+const scenarioExportQuery = Type.Object({
+  audience: Type.Optional(Type.Enum(['review', 'approved'])), format: Type.Optional(Type.Literal('script')),
+}, strict);
 const daysValue = Type.Integer({ minimum: 1, maximum: 36500 });
 const exportQuery = Type.Object({
   audience: Type.Optional(Type.Enum(['review', 'approved'])),
@@ -125,7 +132,7 @@ async function serveMedia(request: FastifyRequest, reply: FastifyReply, path: st
   return reply.send(createReadStream(path));
 }
 
-export function createApi(config: Config, store: Store, webRoot = resolve('web/dist'), vault: Vault = openVault(config)) {
+export function createApi(config: Config, store: Store, webRoot = resolve('web/dist'), vault: Vault = openVault(config), draftTools?: DraftTools) {
   const app = Fastify({ logger: false, trustProxy: false, bodyLimit: 4 * 1024 ** 2, ajv: { customOptions: { coerceTypes: false, removeAdditional: false } } });
   const sessionLifetimeMs = 12 * 60 * 60_000;
   const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -223,9 +230,13 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   }
   app.get('/api/capabilities', async (req) => {
     const user = actor(req);
-    return { screen: { ocr: !!(config.python && config.ocrModel), vision: !!(config.python && config.visionModel),
+    const model = await ktModelConfig(config);
+    const lectures = generation || !!model.knowledgeModel;
+    return { brave: !config.tokens.size && !!config.brave && existsSync(config.brave),
+      screen: { kt: true, scenes: true, lectures, ocr: !!(config.python && config.ocrModel), vision: !!(config.python && config.visionModel),
         vault: vault.kind, llm: generation },
-      fast: !!config.asrUrl || (existsSync(config.whisperBin) && existsSync(config.whisperModel)),
+      correction: config.correctionModel ? 'external' : localCorrectionModel(model) ? 'local' : null,
+      fast: !!config.asrUrl || !!config.japaneseAsr || (existsSync(config.whisperBin) && existsSync(config.whisperModel)),
       temporal: !!config.python, aligner: !!(config.python && config.alignmentModel),
       generation,
       search: !!(config.python && (config.embeddingModel || config.rerankerModel)), maxBytes: config.maxUploadBytes,
@@ -236,6 +247,29 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   app.post<{ Body: ProjectInput }>('/api/projects', { schema: { body: projectInput } }, async (req, reply) => {
     return reply.code(201).send(store.createProject(actor(req), req.body));
   });
+  app.put<{ Params: { project: string }; Body: Static<typeof updateProjectInput> }>('/api/projects/:project',
+    { schema: { body: updateProjectInput } }, async (req) => {
+      const user = actor(req);
+      store.access(req.params.project, user, 'editor');
+      await rejectSecrets(req.params.project, req.body.project);
+      return store.updateProject(req.params.project, user, req.body.base, req.body.project);
+    });
+  const notesUrl = '/api/projects/:project/notes';
+  app.get<{ Params: { project: string } }>(notesUrl, async req => store.teachingNotes(req.params.project, actor(req)));
+  type NoteRequest = { Params: { project: string; note?: string }; Body: Static<typeof teachingNoteInput> };
+  const saveNote = async (req: FastifyRequest<NoteRequest>) => {
+    const user = actor(req);
+    store.access(req.params.project, user, 'editor');
+    await rejectSecrets(req.params.project, req.body);
+    return store.saveNote(req.params.project, user, req.body, req.params.note);
+  };
+  app.post<NoteRequest>(notesUrl, { schema: { body: teachingNoteInput } }, saveNote);
+  app.put<NoteRequest>(notesUrl + '/:note', { schema: { body: teachingNoteInput } }, saveNote);
+  app.delete<{ Params: { project: string; note: string }; Querystring: { revision: string } }>(notesUrl + '/:note',
+    { schema: { querystring: Type.Object({ revision: stringId }, strict) } }, async req => {
+      store.deleteNote(req.params.project, actor(req), req.params.note, req.query.revision);
+      return { ok: true };
+    });
   app.get<{ Params: { project: string } }>('/api/projects/:project/members', async (req) =>
     store.members(req.params.project, actor(req)));
   app.get<{ Params: { project: string } }>('/api/projects/:project/audit', async (req) =>
@@ -284,9 +318,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     if (store.access(req.params.project, user) !== 'viewer') return assets.map(publicAsset);
     return assets.map((asset) => publicAsset({ ...asset, groups: [], ...viewerKeyframes(asset, approvedEvidence(asset.id)) }));
   });
-  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind } }>('/api/projects/:project/assets', {
+  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind; scope?: 'media' | 'all' | 'kt' } }>('/api/projects/:project/assets', {
     schema: { querystring: Type.Object({
       mode: Type.Optional(modeSchema), consent: Type.Literal('yes'), capture: Type.Optional(Type.Enum(captureKinds)),
+      scope: Type.Optional(Type.Enum(['all', 'media', 'kt'])),
     }, strict) },
   }, async (req, reply) => {
     const name = actor(req);
@@ -300,7 +335,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       const part = await req.file();
       if (!part) throw new Problem(400, 'メディアファイルを選んでください。');
       const input = await ingest(config, id, part.filename, part.file, () => part.file.truncated, controller.signal);
-      const value = store.registerAsset(project, name, id, input, req.query.mode || 'Fast', req.query.capture || 'camera');
+      const value = store.registerAsset(project, name, id, input, req.query.mode || 'Fast', req.query.capture || 'camera', req.query.scope);
       return reply.code(201).send({ asset: publicAsset(value.asset), job: value.job });
     } catch (error) {
       await rm(assetDir(config, id), { recursive: true, force: true });
@@ -336,6 +371,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
       // 閲覧者には、承認済みの知識が引用した場面画像だけを見せる。除外の記録は編集者にだけ返す。
       asset: publicAsset(role === 'viewer' ? { ...asset, prepared: null, transcriptId: null, groups: [],
         ...viewerKeyframes(asset, approved ?? new Set()) } : asset), role,
+      lectures: role === 'viewer' || !asset.info.video ? [] : store.lectures(asset.id),
       jobs: role === 'viewer' ? [] : store.jobs(asset.id),
       stages: role === 'viewer' ? [] : store.stageRuns(asset.id),
       transcripts: role === 'viewer' ? transcript.filter((entry) => quotes.has(entry.id)).map((entry) => ({
@@ -347,13 +383,9 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     };
   });
   app.delete<{ Params: { asset: string } }>('/api/assets/:asset', async (req) => {
-    const asset = store.deleteAsset(req.params.asset, actor(req));
-    try {
-      await rm(assetDir(config, asset.id), { recursive: true, force: true });
-      await rm(assetCacheDir(join(config.dataDir, 'render-cache'), asset.id), { recursive: true, force: true });
-      store.purged(asset.id);
-      return { ok: true, purgePending: false };
-    } catch { return { ok: true, purgePending: true }; }
+    const { id, renderIds } = store.deleteAsset(req.params.asset, actor(req));
+    const { purgePending } = await purgeFiles(config, store, [id], renderIds);
+    return { ok: true, purgePending };
   });
   app.get<{ Params: { asset: string } }>('/api/assets/:asset/play', async (req, reply) => {
     const asset = store.assetFor(req.params.asset, actor(req), 'editor');
@@ -415,17 +447,28 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     schema: { body: jobInput },
   }, async (req, reply) => {
     const asset = store.assetFor(req.params.asset, actor(req), 'editor');
+    if ((req.body.scope === 'correction' || req.body.scope === 'dictionary') && req.body.base !== asset.transcriptId) {
+      throw new Problem(409, '採用版が変わっています。文字起こしを再読み込みしてください。');
+    }
     return reply.code(202).send(store.enqueue(asset.id, req.body.mode, req.body.scope || 'all', req.body.section || null));
   });
   for (const operation of ['cancel', 'retry'] as const) {
     app.post<{ Params: { job: string } }>('/api/jobs/:job/' + operation, async (req) => {
       const job = store.job(req.params.job);
-      // 破壊的操作を許した検証の再実行は、許可と同じく所有者に限る
-      const role = operation === 'retry' && job.scope === 'verify' && job.target?.allowDestructive ? 'owner' : 'editor';
+      // 所有者の操作が必要な検証は再実行も所有者に限る
+      const role = operation === 'retry' && job.scope === 'verify' && (job.target?.allowDestructive || job.target?.browser === 'brave') ? 'owner' : 'editor';
       store.assetFor(job.assetId, actor(req), role);
       return store[operation](job.id);
     });
   }
+  app.put<{ Params: { asset: string; point: string }; Body: Static<typeof lectureReviewInput> }>(
+    '/api/assets/:asset/lectures/:point', { schema: { body: lectureReviewInput } }, async req => {
+      const user = actor(req);
+      const { asset, point } = req.params;
+      const target = store.assetFor(asset, user, 'editor');
+      if (req.body.correction) await rejectSecrets(target.projectId, req.body.correction);
+      return store.reviewLecture(asset, user, point, req.body);
+    });
   app.put<{ Params: { asset: string }; Body: TranscriptInput }>('/api/assets/:asset/transcript', {
     schema: { body: transcriptInput },
   }, async (req) => {
@@ -436,10 +479,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const input = redactor.empty ? req.body : { ...req.body, segments: redactor.segments(req.body.segments).segments };
     return store.saveTranscript(asset.id, user, input);
   });
-  app.post<{ Params: { asset: string; transcript: string }; Body: { base: string | null } }>(
+  app.post<{ Params: { asset: string; transcript: string }; Body: { base: string | null; selected?: string[] } }>(
     '/api/assets/:asset/transcripts/:transcript/adopt',
-    { schema: { body: Type.Object({ base: optId }, strict) } },
-    async (req) => store.adoptTranscript(req.params.asset, actor(req), req.params.transcript, req.body.base),
+    { schema: { body: Type.Object({ base: optId, selected: Type.Optional(Type.Array(stringId, { minItems: 1, maxItems: 10000 })) }, strict) } },
+    async (req) => store.adoptTranscript(req.params.asset, actor(req), req.params.transcript, req.body.base, req.body.selected),
   );
   app.put<{ Params: { asset: string }; Body: { group: string; evidence: string | null } }>(
     '/api/assets/:asset/candidate-reviews', { schema: { body: Type.Object({ group: stringId, evidence: optId }, strict) } },
@@ -459,7 +502,8 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
   };
   app.get<{ Params: { evidence: string }; Querystring: { download?: string } }>('/api/evidence/:evidence', async (req, reply) => {
     const { asset, evidence } = evidenceFor(req.params.evidence, actor(req));
-    return serveMedia(req, reply, containedPath(assetDir(config, asset.id), evidence.path), clipMime[evidence.kind],
+    return serveMedia(req, reply, containedPath(assetDir(config, asset.id), evidence.path),
+      evidence.kind === 'image' && evidence.path.endsWith('.webp') ? 'image/webp' : clipMime[evidence.kind],
       req.query.download === 'yes' ? evidence.path : undefined);
   });
   app.post<{ Params: { asset: string }; Body: Static<typeof evidenceInput> }>(
@@ -513,7 +557,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
           '-vf', coordinates, '-frames:v', '1', '-update', '1', dest], { timeoutMs: 30_000 });
         evidenceFor(evidence.id, user, 'editor');
         const reason = { crop: '元画像から切り抜き', mask: '元画像の指定範囲をマスキング', annotate: '元画像に確認箇所を表示' }[action];
-        return reply.code(201).send(publicEvidence(store.addEvidence({ ...evidence, id, path, parentId: evidence.id, reason })));
+        return reply.code(201).send(publicEvidence(store.addEvidence({ ...evidence, scene: undefined, id, path, parentId: evidence.id, reason })));
       } catch (error) { await rm(dest, { force: true }); throw error; }
     },
   );
@@ -615,6 +659,13 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     }
   });
 
+  app.get<{ Params: { asset: string } }>('/api/assets/:asset/timeline.zip', async (req, reply) => {
+    const output = await writeTimeline(config, store, req.params.asset, actor(req), vault);
+    const stream = output.stream();
+    stream.once('close', () => { void output.cleanup(); });
+    return reply.type('application/zip').header('Content-Length', String(output.size))
+      .header('Content-Disposition', 'attachment; filename="' + output.filename + '"').send(stream);
+  });
   app.get<{ Params: { asset: string }; Querystring: ExportQuery }>('/api/assets/:asset/export-preview', {
     schema: { querystring: exportQuery },
   }, async (req) => {
@@ -697,10 +748,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     guardSecrets(await redactorFor(asset.projectId), JSON.stringify(files));
     return { files, problems };
   });
-  app.get<{ Params: { scenario: string }; Querystring: { audience?: 'review' | 'approved' } }>('/api/scenarios/:scenario/export', {
+  app.get<{ Params: { scenario: string }; Querystring: Static<typeof scenarioExportQuery> }>('/api/scenarios/:scenario/export', {
     schema: { querystring: scenarioExportQuery },
   }, async (req, reply) => {
-    const output = await writeScenario(config, store, req.params.scenario, actor(req), req.query.audience || 'approved', vault);
+    const output = await writeScenario(config, store, req.params.scenario, actor(req), req.query.audience || 'approved', vault, req.query.format === 'script');
     const stream = output.stream();
     stream.once('close', () => { void output.cleanup(); });
     return reply.type('application/zip').header('Content-Length', String(output.size))
@@ -743,6 +794,8 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     schema: { body: Type.Object({ origins: originList(20) }, strict) },
   }, async (req) => ({ origins: store.setVerifyOrigins(req.params.project, actor(req), req.body.origins) }));
 
+  registerVideoRoutes(app, config, store, actor, redactorFor);
+  registerDraftRoutes(app, config, store, actor, redactorFor, draftTools);
   registerPeopleRoutes(app, config, store, actor);
   registerPresentationRoutes(app, config, store, vault, actor);
   return app;

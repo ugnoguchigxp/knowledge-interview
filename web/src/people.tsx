@@ -191,7 +191,7 @@ export function Participants({ project, run }: { project: Project; run: Run }) {
         <h2>参加者を登録</h2>
         <form className="stack" onSubmit={create}>
           <label>氏名<input name="name" maxLength={100} required /></label>
-          <label>所属・役割<input name="note" maxLength={500} placeholder="保全課 班長" /></label>
+          <label>所属・役割<input name="note" maxLength={500} placeholder="講師、実演者など" /></label>
           <button type="submit" className="primary" disabled={saving}>登録</button>
         </form>
       </section>

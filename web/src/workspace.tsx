@@ -1,49 +1,68 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CandidateGroup, Evidence, Job, JobScope, Mode, Segment } from '../../src/contracts.js';
+import type { CandidateGroup, Evidence, Job, JobScope, Mode, Segment, TeachingNote } from '../../src/contracts.js';
 import {
-  assetUrl, bytesLabel, canEdit, clock, dateLabel, groupKey, modeOptions, send, stageLabel, useRemote,
+  assetUrl, bytesLabel, canEdit, clock, dateLabel, groupKey, modeOptions, projectUrl, send, stageLabel, useRemote,
   type Capabilities, type Detail, type Project, type Run,
 } from './client.js';
 import { Player, type PlayerControl } from './player.js';
 import { EvidenceReview } from './evidence-review.js';
-import { KeyframeTimeline } from './keyframes.js';
 import { KnowledgeReview } from './knowledge-review.js';
 import { TranscriptReview } from './transcript-review.js';
 import { Documents } from './documents.js';
 import { SpeakerMap } from './people.js';
 import { ScenarioReview } from './scenario-review.js';
+import { SceneTimeline } from './scene-timeline.js';
+import { DeleteAssetButton } from './delete-asset.js';
 
-type Tab = 'transcript' | 'speakers' | 'evidence' | 'scenarios' | 'knowledge' | 'documents';
+type Tab = 'kt' | 'timeline' | 'transcript' | 'speakers' | 'evidence' | 'scenarios' | 'knowledge' | 'documents';
 const tabLabels: Record<Tab, string> = {
-  transcript: '文字起こし', speakers: '話者', evidence: '根拠候補', scenarios: '操作手順', knowledge: '知識レビュー', documents: '資料出力',
+  timeline: 'レクチャー', kt: 'KT・Playwright', transcript: '文字起こし', speakers: '話者', evidence: '根拠候補', scenarios: '操作手順', knowledge: '知識レビュー', documents: '資料出力',
 };
 
-export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
+export function Workspace({ id, seekAt, itemId, noteId, evidenceId, section, projects, capabilities, run, refreshProjects }: {
+  noteId: string | null; evidenceId: string | null; section: string | null;
+  refreshProjects: () => void;
   id: string; seekAt: string | null; itemId: string | null; projects: Project[]; capabilities?: Capabilities; run: Run;
 }) {
   const [version, setVersion] = useState(0);
   const result = useRemote<Detail>(assetUrl(id), version);
   const detail = result?.value;
-  const [tab, setTab] = useState<Tab>(itemId ? 'knowledge' : 'transcript');
+  const [tab, setTab] = useState<Tab>(section === 'documents' ? 'documents' : section === 'knowledge' || itemId || noteId || evidenceId ? 'knowledge' : 'transcript');
   const [time, setTime] = useState(0);
   const [sync, setSync] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
   const [candidateGroup, setCandidateGroup] = useState<string>();
-  const [draft, setDraft] = useState<{ evidence?: Evidence; segment?: Segment; serial: number }>();
+  const [draft, setDraft] = useState<{ evidence?: Evidence; segment?: Segment; note?: TeachingNote; serial: number }>();
   const endpoint = assetUrl(id);
   const player = useRef<PlayerControl>(null);
   const editable = detail ? canEdit(detail.role) : false;
+  const notes = useRemote<TeachingNote[]>(noteId && editable && detail ? projectUrl(detail.asset.projectId) + '/notes' : null);
   const initialRoute = useRef<string | null>(null);
   const refresh = () => setVersion((value) => value + 1);
   const navigate = (us: number) => { player.current?.seek(us); };
   useEffect(() => {
     if (!detail) return;
-    const route = (seekAt ?? '') + '/' + (itemId ?? '');
+    if (editable && noteId && !notes) return;
+    const route = JSON.stringify([seekAt, itemId, noteId, evidenceId, section]);
     if (initialRoute.current === route) return;
     initialRoute.current = route;
     const at = seekAt === null ? null : Number(seekAt);
     if (at !== null && Number.isSafeInteger(at)) player.current?.seek(at);
-    if (itemId) setTab('knowledge');
-  }, [seekAt, itemId, detail]);
+    if (itemId || noteId || evidenceId || section === 'knowledge') setTab('knowledge');
+    else if (section === 'documents') setTab('documents');
+    else if (section === 'scenarios') setTab('scenarios');
+    else if (editable && detail.asset.info.video && (section === 'timeline' ||
+      (!section && seekAt === null && (detail.lectures?.length || detail.asset.capture === 'screen' && detail.jobs[0]?.scope !== 'media')))) setTab('timeline');
+    else if (section === 'transcript') setTab('transcript');
+    else if (editable && detail.asset.capture === 'screen' && detail.asset.info.video && (section === 'kt' || (!section && seekAt === null))) setTab('kt');
+    if (!editable) return;
+    if (at === null && !itemId && !evidenceId && !noteId && (!section || section === 'timeline')) {
+      const unfinished = detail.lectures?.find(p => p.status === 'pending');
+      if (unfinished?.startUs) player.current?.seek(unfinished.startUs);
+    }
+    const note = notes?.value?.find(n => n.id === noteId);
+    const evidence = detail.evidence.find(e => e.id === evidenceId);
+    if (note || evidence) setDraft(last => ({ note, evidence, serial: (last?.serial ?? 0) + 1 }));
+  }, [seekAt, itemId, detail, editable, noteId, evidenceId, section, notes]);
 
   useEffect(() => {
     if (!editable) return;
@@ -72,7 +91,8 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
   const { asset } = detail;
   const project = projects.find((entry) => entry.id === asset.projectId);
   const active = detail.transcripts.find((entry) => entry.id === asset.transcriptId) || null;
-  const markers = [...new Set(detail.evidence.map((entry) => entry.startUs))];
+  const markers = tab === 'timeline' && detail.lectures?.length
+    ? detail.lectures.map(p => p.startUs) : [...new Set(detail.evidence.filter(e => !e.scene).map(e => e.startUs))];
   const openKnowledge = (evidence?: Evidence, segment?: Segment) => {
     setDraft((last) => ({ evidence, segment, serial: (last?.serial || 0) + 1 }));
     setTab('knowledge');
@@ -82,18 +102,20 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
     setTab('evidence');
   }
   const textOnly = asset.info.format === 'transcript';
-  const selectedTab = !editable && (tab === 'transcript' || tab === 'speakers' || tab === 'evidence' || tab === 'scenarios') ? 'knowledge'
-    : textOnly && tab === 'evidence' ? 'transcript' : textOnly && tab === 'scenarios' ? 'transcript' : tab;
+  const screen = !!asset.info.video && asset.capture === 'screen' && editable;
+  const selectedTab = !editable && (tab === 'kt' || tab === 'timeline' || tab === 'transcript' || tab === 'speakers' || tab === 'evidence' || tab === 'scenarios') ? 'knowledge'
+    : (tab === 'kt' && !screen) || (tab === 'timeline' && !asset.info.video) ? 'transcript' : textOnly && tab === 'evidence' ? 'transcript' : textOnly && tab === 'scenarios' ? 'transcript' : tab;
   return <>
     <div className="breadcrumb"><a href="#projects">プロジェクト</a><span aria-hidden="true">/</span>
       <a href={'#p/' + asset.projectId}>{project?.name || '素材一覧'}</a></div>
     <div className="workspace-heading">
-      <div><h1>{asset.name}</h1><p>{asset.info.video ? '動画' : asset.info.audio ? '音声' : '会議の文字起こし'} · {clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</p></div>
-      {!!detail.jobs.length && <span className={'badge ' + (detail.jobs[0].state === 'succeeded' ? 'good' : '')}>{stageLabel[detail.jobs[0].state]}</span>}
+      <div><h1>{asset.name}</h1><p>{asset.info.video ? '動画' : asset.info.audio ? '音声' : '文字起こし'} · {clock(asset.info.durationUs)} · {bytesLabel(asset.size)}</p></div>
+      {editable && asset.info.video && <a className="button" href={'#p/' + asset.projectId + '?edit=' + asset.id}>動画編集</a>}
+      {!!detail.jobs.length && <span className={'badge ' + (detail.jobs[0].state === 'succeeded' ? 'good' : '')}>{jobStatus(detail.jobs[0])}</span>}
     </div>
     <div className="work-grid">
       <aside className="media-column" aria-label="再生と処理">
-        {textOnly ? <section className="panel"><h2>録画なしの会議</h2>
+        {textOnly ? <section className="panel"><h2>文字起こしのみ</h2>
           <p className="muted">文字起こしファイルから取り込んだ素材です。時刻リンクは文字起こし上の位置を示します。話者の対応は「話者」タブで確認できます。</p></section>
           : <Player ref={player} asset={asset} markers={markers} onTime={setTime} viewer={!editable} run={run} />}
         {editable && !textOnly && <Capture detail={detail} time={time} run={run} refreshed={(evidence) => {
@@ -101,24 +123,25 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
           setTab('evidence');
           if (evidence) setCandidateGroup('manual');
         }} />}
-        {editable && !textOnly && <KeyframeTimeline detail={detail} time={time} seek={navigate} run={run} refresh={refresh}
-          onKnowledge={(entry) => openKnowledge(entry)} />}
         {editable && <Jobs detail={detail} run={run} refresh={refresh} sync={sync} capabilities={capabilities} />}
         {detail.role === 'owner' && <details className="panel deletion"><summary>素材の削除</summary>
-          <p>原本、文字起こし、根拠と知識 {detail.items.length} 件が削除の対象です。出力済みのファイルは配布先で確認してください。</p>
-          <button type="button" className="danger" onClick={() => {
-            if (!window.confirm(asset.name + ' と、その知識 ' + detail.items.length + ' 件を削除しますか？')) return;
-            void run(async () => { await send(endpoint, 'DELETE'); location.hash = 'p/' + asset.projectId; }, '素材を削除しました。');
-          }}>素材を削除</button></details>}
+          <p>原本、編集版、文字起こし、根拠と知識 {detail.items.length} 件が削除の対象です。出力済みのファイルは配布先で確認してください。</p>
+          <DeleteAssetButton asset={asset} run={run} onDeleted={() => {
+            refreshProjects();
+            location.hash = 'p/' + asset.projectId;
+          }} /></details>}
       </aside>
       <section className="review-column" aria-label="レビュー作業">
         <nav className="tabs" aria-label="素材の確認">
           {(Object.keys(tabLabels) as Tab[]).filter((name) => (editable || name === 'knowledge' || name === 'documents')
+            && (name !== 'kt' || screen) && (name !== 'timeline' || asset.info.video)
             && !(textOnly && (name === 'evidence' || name === 'scenarios')))
             .map((name) => <button type="button" key={name} aria-pressed={selectedTab === name} onClick={() => setTab(name)}>
               {tabLabels[name]}{name === 'knowledge' && <span>{detail.items.length}</span>}</button>)}
         </nav>
-        <div hidden={selectedTab !== 'transcript'}>{editable && <TranscriptReview detail={detail} active={active} time={time}
+        {editable && selectedTab === 'timeline' && <SceneTimeline detail={detail} time={time} run={run} refresh={refresh}
+          seek={navigate} ready={!!capabilities?.screen?.scenes} model={!!capabilities?.screen?.lectures} />}
+        <div hidden={selectedTab !== 'transcript'}>{editable && <TranscriptReview detail={detail} correction={capabilities?.correction} active={active} time={time} openTimeline={() => setTab('timeline')}
           run={run} refresh={refresh} seek={navigate} loop={(s) => player.current?.loop(s.startUs, s.endUs)}
           onKnowledge={(segment) => openKnowledge(undefined, segment)} onEvidence={showGuesses} />}</div>
         <div hidden={selectedTab !== 'speakers'}>{editable && selectedTab === 'speakers' && <SpeakerMap assetId={asset.id}
@@ -126,11 +149,15 @@ export function Workspace({ id, seekAt, itemId, projects, capabilities, run }: {
         <div hidden={selectedTab !== 'evidence'}>{editable && <EvidenceReview detail={detail} selected={candidateGroup}
           onSelected={setCandidateGroup} seek={navigate} run={run} refresh={refresh} onKnowledge={(entry, segmentId) =>
             openKnowledge(entry, active?.segments.find((segment) => segment.id === segmentId))} />}</div>
-        <div hidden={selectedTab !== 'scenarios'}>{editable && !textOnly && <ScenarioReview detail={detail} time={time}
+        <div hidden={selectedTab !== 'scenarios' && selectedTab !== 'kt'}>{editable && !textOnly && <ScenarioReview detail={detail} time={time}
+          kt={selectedTab === 'kt'} open={setTab}
           run={run} refresh={refresh} seek={navigate} capabilities={capabilities} />}</div>
+        {editable && noteId && notes && !notes.value?.some(note => note.id === noteId)
+          && <p role="alert">{notes.error || 'このメモは見つかりません。'}</p>}
+        {editable && evidenceId && !detail.evidence.some(e => e.id === evidenceId) && <p role="alert">この出典は見つかりません。</p>}
         <div hidden={selectedTab !== 'knowledge'}><KnowledgeReview detail={detail} run={run} refresh={refresh} seek={navigate}
           openId={itemId} draft={draft} /></div>
-        <div hidden={selectedTab !== 'documents'}><Documents detail={detail} run={run} refresh={refresh} /></div>
+        <div hidden={selectedTab !== 'documents'}><Documents training={section === 'documents'} detail={detail} run={run} refresh={refresh} /></div>
       </section>
     </div>
   </>;
@@ -180,6 +207,13 @@ function Capture({ detail, time, run, refreshed }: {
   </section>;
 }
 
+function jobStatus(job: Job) {
+  if (job.state !== 'succeeded') return stageLabel[job.state];
+  if (job.scope === 'media') return '再生準備済み';
+  if (job.scope === 'kt') return 'KT の下書き作成済み';
+  return stageLabel[job.state];
+}
+
 function Jobs({ detail, run, refresh, sync, capabilities }: {
   detail: Detail; run: Run; refresh: () => void; sync: string; capabilities?: Capabilities;
 }) {
@@ -198,8 +232,8 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
     <div className="panel-heading"><h2>解析ジョブ</h2>{sync === 'reconnecting' && <small role="status">再接続中</small>}</div>
     {job && <div className="job-state">
       <div className="tools"><span className={'badge ' + (job.state === 'succeeded' ? 'good' : job.state === 'failed' ? 'warn' : '')}>
-        {job.cancelRequested && active ? 'キャンセル要求済み' : stageLabel[job.state]}</span><span className="muted">{job.mode}</span></div>
-      <p role="status">{job.stage} {job.progress}%</p><progress max={100} value={job.progress} />
+        {job.cancelRequested && active ? 'キャンセル要求済み' : jobStatus(job)}</span><span className="muted">{job.mode}</span></div>
+      <p role="status">{job.scope === 'media' && job.state === 'succeeded' ? '再生用データの準備' : job.stage} {job.progress}%</p><progress max={100} value={job.progress} />
       {job.error && <p role="alert" className="error-text">{job.error}</p>}
       {job.notices.map((notice) => <p className="muted job-note" key={notice}>{notice}</p>)}
       {active && <button type="button" disabled={job.cancelRequested || saving} onClick={() => update('cancel', job)}>キャンセル</button>}
@@ -210,7 +244,7 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
         event.preventDefault();
         if (saving || active) return;
         const data = new FormData(event.currentTarget);
-        const interval = section ? {
+        const interval = section && scope !== 'kt' ? {
           startUs: Math.round(Number(data.get('start')) * 1e6), endUs: Math.round(Number(data.get('end')) * 1e6),
         } : undefined;
         setSaving(true);
@@ -224,11 +258,12 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
           <label>実行する工程<select value={scope} onChange={(event) => setScope(event.target.value as JobScope)}>
             <option value="all">すべて</option><option value="audio">文字起こし</option><option value="visual">根拠候補</option>
             <option value="knowledge">知識候補</option>
-            {detail.asset.capture === 'screen' && <option value="screen">画面操作</option>}<option value="alignment" disabled={!capabilities?.aligner}>語句時刻照合</option>
+            {detail.asset.info.video && capabilities?.screen?.scenes && <option value="scenes">場面の再抽出と自動注釈</option>}
+            {detail.asset.capture === 'screen' && <><option value="kt">KT と Playwright（全編）</option><option value="screen">画面操作のみ</option></>}<option value="alignment" disabled={!capabilities?.aligner}>語句時刻照合</option>
           </select></label>
         </div>
-        <label className="check"><input type="checkbox" checked={section} onChange={(event) => setSection(event.target.checked)} />対象区間を指定</label>
-        {section && <div className="fields">
+        <label className="check" hidden={scope === 'kt'}><input type="checkbox" checked={section} onChange={(event) => setSection(event.target.checked)} />対象区間を指定</label>
+        {section && scope !== 'kt' && <div className="fields">
           <label>開始（秒）<input type="number" name="start" min="0" step="0.001" required defaultValue="0" /></label>
           <label>終了（秒）<input type="number" name="end" min="0.001" step="0.001" max={detail.asset.info.durationUs / 1e6} required /></label>
         </div>}
@@ -240,7 +275,7 @@ function Jobs({ detail, run, refresh, sync, capabilities }: {
     </details>}
     {!!(job && detail.stages?.some((stage) => stage.jobId === job.id)) && <details><summary>工程の処理時間とモデル設定</summary>
       {detail.stages?.filter((stage) => stage.jobId === job?.id).map((stage) => <p className="muted" key={stage.stage}>
-        {({ media: 'メディア準備', speech: '文字起こし', align: '語句時刻の照合', visual: '根拠候補', screen: '画面解析', knowledge: '知識候補' } as Record<string, string>)[stage.stage]}
+        {({ media: 'メディア準備', speech: '文字起こし', align: '語句時刻の照合', visual: '根拠候補', screen: '画面解析', scenes: '場面の時系列（WebP）', lectures: 'レクチャーの自動注釈', knowledge: '知識候補', kt: 'KT と Playwright' } as Record<string, string>)[stage.stage]}
         {' · '}{(stage.elapsedMs / 1000).toFixed(2)} 秒{stage.providers.length ? ' · ' + stage.providers.join(' / ') : ''}</p>)}
     </details>}
   </section>;

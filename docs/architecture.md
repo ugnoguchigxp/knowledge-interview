@@ -9,6 +9,7 @@
 | Worker / CLI | SQLiteのジョブ取得、メディア準備、発話、語句時刻、根拠候補、知識下書き |
 | 永続化 | SQLite WALにジョブ・版・承認・出典・辞書と監査、ディスクに原本と派生メディア |
 | レポート | 現在の承認権限と版から組み立てるHTML、Markdown、PDF、DOCX、ZIP、機械向け形式 |
+| 動画編集 | `src/video-edit.ts` で区間と時刻を計算し、`src/store/video-edits.ts` で版と配布条件を管理。MP4は `src/video-export.ts` で作成 |
 | 解説動画 | `src/presentation/`。構成の版と承認、HyperFramesでの映像描画、FFmpegでの音声の混合、検査、Knowledge Package |
 
 TypeScriptで共有する知識・入力スキーマは `src/contracts.ts` にあります。Pythonはモデルのロードと推論、FFmpegはメディアのデコード・エンコードを受け持ちます。WebはReact/Viteの通常のフォームとCSSを採用し、波形描画にWaveSurfer、資料の前書きの編集にTiptapを使います。Tiptapからは文書の前書きとしてプレーンテキストを保存します。
@@ -43,6 +44,14 @@ Workerは複数動かせます（`start:all` の `KI_WORKERS`）。ジョブと�
 
 人物の考察（`participant_profiles`）は版で保存し、出典を素材と発話IDで持ちます。モデル出力は数値と否定を出典の発言と照合し、裏付けのない記述は「未確認」にします。版には生成に使った素材を記録し、素材の削除時にその版を削除します。学習データ（`src/people.ts`）は出力時の同意状態から組み立て、出力を監査に記録します。
 
+## 題材と動画編集
+
+DBの版6は `projects` に学ぶ人、目標、補足、更新用の版番号を追加します。題材には既存の `name` を使い、設備・拠点・工程は別の列のまま保持します。プロジェクト更新の本文は `{base, project}` で、`base` は読み込んだ `version` です。編集者向けのメモは `teaching_notes` に保存し、知識にする際は選んだ素材で未確認の下書きを開きます。
+
+動画は素材単位で `video_edits` に版を追加し、承認は `video_approvals` に記録します。保存の本文は `{base, clips}` で初回の `base` は `null`、以後は最新版のIDです。各場面は `id, startUs, endUs, muted, caption` を持ち、原本の開始を含み終了を含まない区間を配列順に再生します。出典は既存の根拠クリップとして原本時刻で固定します。
+
+`/export` は `{revision, audience}` を受け取り、確認用（`review`）または共有用（`approved`）をFFmpegで都度作ります。APIプロセスごとに同時1件で、送信後に一時ファイルを削除します。共有用は承認時と書き出し時に人物・字幕を検査し、ダウンロード開始前に権限・最新版・承認記録を照合します。文字起こしの採用、話者・画面設定の変更、対象の配布同意撤回、秘密情報の登録などで承認を破棄します。[操作と制限](guide-video-editing.md)
+
 ## 解説動画
 
 構成（`presentations`、`presentation_revisions`）はプロジェクト単位で、知識と同じく下書きと公開版の組を持ちます。版には本文と、出典にした知識の版・素材、人物と伏字の確認の記録を保存します。描画（`renders`）は別のジョブ表で、期限付きの試行IDで取得します。Workerは解析ジョブと描画ジョブを交互に取得します。
@@ -66,6 +75,8 @@ Workerは複数動かせます（`start:all` の `KI_WORKERS`）。ジョブと�
 | 操作 | パス |
 | --- | --- |
 | セッション、モデル設定状態 | `/api/session`、`/api/capabilities` |
+| 題材・メモ | `PUT /api/projects/:project`、`GET/POST /api/projects/:project/notes`、`PUT/DELETE /api/projects/:project/notes/:note`（削除時は `?revision=…`） |
+| 動画編集 | `GET/PUT /api/assets/:asset/video-edit`、その下の `POST /approve` と `POST /export`。再生準備のみの取り込みは `scope=media` |
 | プロジェクト、素材取り込み | `/api/projects`、`/api/projects/:project/assets?consent=yes&mode=Fast` |
 | 素材と再生 | `/api/assets/:asset`、`/play`、`/waveform`、`/frame-position`、`/events` |
 | 発話の編集と採用 | `PUT /api/assets/:asset/transcript`、`POST /api/assets/:asset/transcripts/:transcript/adopt` |

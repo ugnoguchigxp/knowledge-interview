@@ -1,5 +1,5 @@
 import type { PresentationRevision } from '../presentation/contracts.js';
-import { Domain } from './shared.js';
+import { decode, Domain } from './shared.js';
 
 export class PresentationCascade extends Domain {
   private invalidatePresentation(id: string) {
@@ -13,28 +13,32 @@ export class PresentationCascade extends Domain {
     for (const row of rows) if (predicate(this.s.presentations.presentationRevision(row.published_id))) this.invalidatePresentation(row.id);
   }
   removePresentationsFrom(assetId: string) {
-    const affected = this.all(`SELECT DISTINCT r.presentation_id FROM presentation_revisions r
-      WHERE EXISTS (SELECT 1 FROM json_each(r.sources,'$.assets') WHERE value=?)`, assetId).map((row) => row.presentation_id as string);
-    for (const id of affected) {
-      const doomed = this.all(`SELECT r.id FROM presentation_revisions r WHERE r.presentation_id=?
-        AND EXISTS (SELECT 1 FROM json_each(r.sources,'$.assets') WHERE value=?)`, id, assetId).map((row) => row.id as string);
-      this.s.renders.purgeRenders(id, (render) => doomed.includes(render.revision_id));
+    // 以前の編集版には、引き継いだ知識の出典が assets になく items にだけ残っているものがある。
+    const affected = this.all(`SELECT r.presentation_id, json_group_array(r.id) AS revisions FROM presentation_revisions r
+      WHERE EXISTS (SELECT 1 FROM json_each(r.sources,'$.assets') WHERE value=?)
+         OR EXISTS (SELECT 1 FROM json_each(r.sources,'$.items') WHERE json_extract(value,'$.assetId')=?)
+      GROUP BY r.presentation_id`, assetId, assetId);
+    const renderIds: string[] = [];
+    for (const { presentation_id: id, revisions } of affected) {
+      const doomed = new Set(decode<string[]>(revisions));
       for (const revision of doomed) this.exec('DELETE FROM presentation_revisions WHERE id=?', revision);
       const latest = this.one('SELECT id FROM presentation_revisions WHERE presentation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1', id);
+      const row = this.one('SELECT draft_id,published_id FROM presentations WHERE id=?', id)!;
+      const unpublished = doomed.has(row.published_id);
+      renderIds.push(...this.s.renders.purgeRenders(id, render =>
+        !latest || doomed.has(render.revision_id) || (unpublished && render.audience === 'approved')));
       if (!latest) {
-        this.s.renders.purgeRenders(id, () => true);
         this.exec('DELETE FROM presentations WHERE id=?', id);
         continue;
       }
-      const row = this.one('SELECT draft_id,published_id FROM presentations WHERE id=?', id)!;
-      if (doomed.includes(row.published_id)) {
+      if (unpublished) {
         this.exec("UPDATE presentations SET published_id=NULL,status='needs_review' WHERE id=?", id);
-        this.s.renders.purgeRenders(id, (render) => render.audience === 'approved');
       }
-      if (doomed.includes(row.draft_id)) {
+      if (doomed.has(row.draft_id)) {
         this.exec("UPDATE presentations SET draft_id=?,status=CASE WHEN published_id IS NULL THEN 'needs_review' ELSE status END WHERE id=?", latest.id, id);
       }
     }
+    return renderIds;
   }
   usesEvidence(revision: PresentationRevision, evidenceId: string) {
     return revision.body.chapters.some((chapter) => chapter.scenes.some((scene) =>

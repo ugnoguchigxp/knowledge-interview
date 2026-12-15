@@ -28,7 +28,7 @@ export function EvidenceReview({ detail, selected, onSelected, seek, run, refres
   const byId = new Map(evidence.map((entry) => [entry.id, entry]));
   const items = group ? [...new Set([...group.evidenceIds, ...(accepted ? [accepted] : [])])]
     .flatMap((id) => byId.has(id) ? [byId.get(id)!] : [])
-    : evidence.filter((entry) => !grouped.has(entry.id));
+    : evidence.filter((entry) => !entry.scene && !grouped.has(entry.id));
   function select(entry: string | null) {
     if (!group || working) return;
     setWorking(true);

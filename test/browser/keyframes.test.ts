@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { HTTPMethods } from 'fastify';
+import { injectPage } from './in-memory.js';
+import sharp from 'sharp';
 import { chromium } from 'playwright';
 import { createApi } from '../../src/api.js';
 import type { Keyframe } from '../../src/contracts.js';
@@ -14,7 +15,7 @@ import { makeScreenVideo } from '../screen-fixtures/synthetic.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
-test('Chrome plays a keyframe, creates and approves knowledge from it, shows reasons and records an exclusion', { timeout: 180_000 }, async (t) => {
+test('Chromium でレクチャーを確認・修正し、既存の画像引用と承認を維持する', { timeout: 180_000 }, async (t) => {
   const temp = await temporary();
   const config = testConfig(temp.path);
   await stat(join(productionWeb, 'index.html'));
@@ -34,9 +35,9 @@ test('Chrome plays a keyframe, creates and approves knowledge from it, shows rea
     { name: '設備点検.mp4', path: 'original.mp4', size: (await stat(video)).size, sha256: 'x', info }, 'Fast', 'camera');
   store.cancel(registered.job.id);
   store.prepare(assetId, { playback: 'original.mp4', audio: null, playbackOffsetUs: 0 });
-  const frames = [[2_000_000, 'cut', []], [5_000_000, 'overlay', [8_000_000]]] as const;
+  const keyframeTimes = [[2_000_000, 'cut', []], [5_000_000, 'overlay', [8_000_000]]] as const;
   const keyframes: Keyframe[] = [];
-  for (const [timeUs, cause, appearances] of frames) {
+  for (const [timeUs, cause, appearances] of keyframeTimes) {
     const id = randomUUID();
     await writeFile(join(directory, id + '.png'), png);
     store.addEvidence({ id, assetId, kind: 'image', path: id + '.png', pts: String(timeUs / 1000), timeBase: '1/1000', startUs: timeUs,
@@ -54,42 +55,62 @@ test('Chrome plays a keyframe, creates and approves knowledge from it, shows rea
   page.setDefaultTimeout(18_000);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const origin = 'http://127.0.0.1:4318';
-  await page.route('**/*', async (route) => {
-    const req = route.request();
-    const url = new URL(req.url());
-    if (url.origin !== origin) return route.abort();
-    if (url.pathname.endsWith('/events')) return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: []\n\n' });
-    const headers = { ...await req.allHeaders(), host: url.host };
-    delete (headers as Record<string, string>)['content-length'];
-    const response = await app.inject({ method: req.method() as HTTPMethods, url: url.pathname + url.search, headers,
-      payload: req.postDataBuffer() || undefined });
-    const responseHeaders: Record<string, string> = {};
-    for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) {
-      responseHeaders[name] = Array.isArray(value) ? value.join(', ') : String(value);
-    }
-    await route.fulfill({ status: response.statusCode, headers: responseHeaders, body: response.rawPayload });
-  });
+  const origin = `http://${config.host}:${config.port}`;
+  await injectPage(page, app, origin);
 
   await page.goto(origin + '/#a/' + assetId);
   await page.getByRole('heading', { name: '設備点検.mp4' }).waitFor();
-  const timeline = page.getByRole('region', { name: '場面画像のタイムライン' });
-  await timeline.waitFor();
-  const items = timeline.getByRole('listitem');
-  assert.equal(await items.count(), 2);
-  assert.match(await items.nth(0).textContent() ?? '', /カット/);
-  assert.match(await items.nth(1).textContent() ?? '', /部分変化/);
-  assert.match(await items.nth(1).textContent() ?? '', /再登場\s*00:08\.000/);
-
-  // 場面画像から原本のその時刻へ移動する
-  await timeline.getByRole('button', { name: '00:05.000 の場面へ移動' }).click();
-  await page.getByLabel('原本の再生位置', { exact: true }).waitFor();
-  await page.waitForFunction(() => document.querySelector('output[aria-label="原本の再生位置"]')?.textContent === '00:05.000');
-  await timeline.getByRole('button', { name: '00:08.000 の再登場へ移動' }).click();
+  assert.equal(await page.locator('.keyframe-strip').count(), 0);
+  assert.equal(await page.getByRole('button', { name: /知識を作る/ }).count(), 0);
+  // 5.025 秒は 20fps のフレーム間。直前の 5.000 秒に戻ると前のポイントになってしまう。
+  const segments = [0, 2, 5.025, 8].map((n, i) => ({
+    id: 's' + i, startUs: n * 1e6, endUs: (n + 1) * 1e6, text: '説明 ' + i,
+  }));
+  store.addTranscript(assetId, segments, 'test', '原本時刻', null);
+  const frames = segments.map(s => store.addEvidence({
+    assetId, id: randomUUID(), path: 'frame-' + s.id + '.webp', kind: 'image', timeBase: '1/1000',
+    startUs: s.startUs, pts: String(s.startUs / 1000), endUs: null, parentId: null, reason: '変化',
+    scene: { kind: 'cut', capture: 'camera', roi: null },
+  }));
+  for (const frame of frames) await writeFile(join(directory, frame.path), await sharp(png).webp().toBuffer());
+  store.saveLectures(assetId, store.lectureSource(assetId).key, [0, 2].map(i => {
+    const images = frames.slice(i, i + 2).map(f => f.id);
+    return { title: '説明の見出し' + i, note: 'ポイントの説明' + i, basis: 'multimodal',
+      startUs: segments[i].startUs, endUs: segments[i + 2]?.startUs ?? info.durationUs,
+      segmentIds: segments.slice(i, i + 2).map(s => s.id), imageIds: images, highlights: images };
+  }));
+  await page.reload();
+  const panel = page.getByRole('region', { name: 'レクチャーの確認' });
+  await panel.getByText('ポイントの説明0').waitFor();
+  assert.equal(await panel.locator('.lecture-speech button').count(), 2);
+  assert.equal(await panel.locator('.scene-shot').count(), 2);
+  await panel.getByRole('button', { name: '00:02.000 の場面へ移動' }).click();
+  await page.waitForFunction(() => document.querySelector('output[aria-label="原本の再生位置"]')?.textContent === '00:02.000');
+  await panel.getByRole('button', { name: '合っている' }).click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector('video');
+    return video && !video.seeking && Math.abs(video.currentTime - 5.025) < .001;
+  });
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.locator('output[aria-label="原本の再生位置"]').filter({ hasText: '00:05.025' }).waitFor();
+  await panel.getByText('ポイントの説明2').waitFor();
+  await panel.getByRole('button', { name: /説明 3/ }).click();
   await page.waitForFunction(() => document.querySelector('output[aria-label="原本の再生位置"]')?.textContent === '00:08.000');
+  await panel.getByRole('button', { name: '修正する' }).click();
+  await panel.getByLabel('レクチャーの見出し').fill('手順の確認');
+  await panel.getByLabel('注釈', { exact: true }).fill('修正した説明');
+  await panel.getByRole('button', { name: '修正して保存' }).click();
+  await panel.getByText('全 2 件を確認済み').waitFor();
+  await page.reload();
+  await panel.getByRole('button', { name: '次へ' }).click();
+  await panel.getByText('修正した説明').waitFor();
+  await panel.getByText('元の AI 注釈を見る').click();
+  await panel.getByText('ポイントの説明2').waitFor();
+  assert.deepEqual(store.lectures(assetId).map(p => p.status), ['accepted', 'edited']);
+  assert.equal(store.items(assetId).length, 1);
 
-  // 画像から知識を作り、承認する（出典は映像、根拠は場面画像）
-  await timeline.getByRole('button', { name: '00:02.000 の場面画像から知識を作る' }).click();
+  // 既存の画像参照への直リンクは維持する。
+  await page.goto(origin + '/#a/' + assetId + '?evidence=' + keyframes[0]!.evidenceId);
   const claim = page.getByRole('group', { name: '記述と根拠' });
   await claim.getByLabel('出典の種別').waitFor();
   assert.equal(await claim.getByLabel('出典の種別').inputValue(), '映像');
@@ -120,17 +141,9 @@ test('Chrome plays a keyframe, creates and approves knowledge from it, shows rea
   assert.match(await reason.textContent() ?? '', /OCRがなく画像の文字を検査できません/);
   assert.match(await reason.textContent() ?? '', /承認には人の確認が必要/);
 
-  // 場面画像を外す：ページ内の確認を経て、除外として記録される
-  page.on('dialog', (dialog) => { errors.push('window dialog: ' + dialog.message()); void dialog.dismiss(); });
-  await timeline.getByRole('button', { name: '00:05.000 の場面画像を外す' }).click();
-  const confirm = page.getByRole('alertdialog', { name: /00:05\.000 の場面画像を外しますか/ });
-  await confirm.waitFor();
-  await confirm.getByRole('button', { name: 'やめる' }).click();
-  assert.equal(store.asset(assetId).keyframes.length, 2, 'cancelling keeps the keyframe');
-  await timeline.getByRole('button', { name: '00:05.000 の場面画像を外す' }).click();
-  await confirm.getByRole('button', { name: '場面画像を外す' }).click();
-  await page.getByText('場面画像を外しました。').waitFor();
-  await page.waitForFunction(() => document.querySelectorAll('.keyframe-item').length === 1);
+  // 既存の除外 API は引き続き使える。
+  const removed = await app.inject({ method: 'DELETE', url: '/api/evidence/' + keyframes[1]!.evidenceId });
+  assert.equal(removed.statusCode, 200);
   const after = store.asset(assetId);
   assert.deepEqual(after.keyframes.map((keyframe) => keyframe.evidenceId), [keyframes[0]!.evidenceId]);
   assert.deepEqual(after.keyframeExclusions, [{ pts: keyframes[1]!.pts, timeUs: 5_000_000 }]);

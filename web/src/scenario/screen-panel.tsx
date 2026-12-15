@@ -83,7 +83,7 @@ export function ScreenPanel({ detail, run, refresh, capabilities }: {
           });
         }} /></label>
         {navigationInvalid && <ul className="error-text" role="alert">{navigation.problems.slice(0, 5).map((problem) => <li key={problem}>{problem}</li>)}</ul>}
-        {capture === 'screen' && !navigation.entries.length && <small>URLの記録がないと、解析後に最初に開くURLを手で指定する必要があります。</small>}
+        {capture === 'screen' && !navigation.entries.length && <small>開始 URL が不明でも「KT・Playwright」から解析できます。開始方法は後で質問に回答してください。</small>}
       </fieldset>
       <div className="tools">
         <button type="button" disabled={busy || capture !== 'screen'} onClick={() => {

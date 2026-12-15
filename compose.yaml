@@ -21,7 +21,7 @@ services:
       KI_SECURE_COOKIE: ${KI_SECURE_COOKIE:-}
     ports:
       # 既定はホスト自身からのみ。外部へ公開するときはHTTPSのプロキシを前に置き、ここは 127.0.0.1 のままにする。
-      - "${KI_BIND:-127.0.0.1}:${KI_HOST_PORT:-4318}:4318"
+      - "${KI_BIND:-127.0.0.1}:${KI_HOST_PORT:-4518}:4518"
     volumes:
       - ki-data:/data
     shm_size: 1gb

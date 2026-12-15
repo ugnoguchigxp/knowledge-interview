@@ -24,6 +24,8 @@ aside {
 .brand { padding: 21px 16px 18px; font-weight: 650; letter-spacing: -.03em; }
 .brand small { display: block; font-size: 11px; color: var(--muted); font-weight: 450; letter-spacing: .08em; }
 .logo { width: 27px; height: 27px; color: var(--mint); stroke-width: 3.8; }
+.trial { color: var(--mint); font-size: 12px; margin: 0 13px 11px; padding: 9px; background: #193b37; border-radius: 7px; text-align: center; }
+.trial:hover { text-decoration: underline; }
 .catalog { margin: 0 13px 10px; padding: 8px 11px; border: 1px solid #3b4245; border-radius: 7px; font-size: 13px; }
 .catalog span { margin-left: auto; color: var(--muted); font: 12px var(--mono); }
 #index { flex: 1; overflow: auto; scrollbar-width: thin; scrollbar-color: #41484c transparent; padding: 0 12px 12px; }
@@ -93,6 +95,7 @@ figcaption { padding: 16px 0; }
   aside { height: auto; position: static; flex-direction: row; align-items: center; justify-content: space-between; border: 0; border-bottom: 1px solid var(--line); }
   #index, .hint { display: none; }
   .brand { padding: 11px 16px; }
+  .trial { margin: 0 10px 0 auto; }
   .catalog { margin: 0 12px 0 0; }
   .catalog span { display: none; }
   header { flex-wrap: wrap; }
@@ -100,6 +103,8 @@ figcaption { padding: 16px 0; }
   .related { align-items: baseline; }
 }
 @media (max-width: 620px) {
+  aside { flex-wrap: wrap; }
+  .trial { order: 1; width: 100%; margin: 0 12px 10px; }
   main { padding-inline: 12px; }
   .tools { width: 100%; }
   #original { margin-right: auto; }

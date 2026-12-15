@@ -9,10 +9,10 @@ import { containedPath, assetDir, inspectMedia, ticksToUs } from '../src/media.j
 import { processClaim } from '../src/pipeline.js';
 import { run } from '../src/process.js';
 import { groupKey, Store } from '../src/store.js';
-import { hasJapaneseAudio, hasWhisper, multipart, syntheticInput, temporary, testConfig } from './fixtures.js';
+import { hasJapaneseAudio, hasLocalAsr, multipart, syntheticInput, temporary, testConfig } from './fixtures.js';
 
-test('actual FFmpeg and Whisper connect media, evidence, versions, approval and exports', {
-  skip: !hasJapaneseAudio() || !hasWhisper() ? 'bun run setup:whisper and Japanese fixture audio are required' : false,
+test('actual FFmpeg and local ASR connect media, evidence, versions, approval and exports', {
+  skip: !hasJapaneseAudio() || !hasLocalAsr() ? 'Local ASR and Japanese fixture audio are required' : false,
   timeout: 150_000,
 }, async (t) => {
   const temp = await temporary();

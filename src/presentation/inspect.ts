@@ -38,11 +38,12 @@ export async function probeOutput(config: Config, path: string): Promise<ProbeRe
 }
 
 type OcrLine = { text?: unknown };
+type SamplingTimeline = { totalUs: number; scenes: readonly { startUs: number; endUs: number }[] };
 /** 秘密情報の検査でフレームを見る間隔。場面の中央に加え、クリップの途中に映る値も拾うため一定間隔でも見る。 */
 export const ocrIntervalUs = 2_000_000;
 
 /** 検査するフレームの時刻（場面の中央と、一定間隔）。昇順・重複なし。 */
-export function sampleTimes(timeline: Timeline, intervalUs = ocrIntervalUs): number[] {
+export function sampleTimes(timeline: SamplingTimeline, intervalUs = ocrIntervalUs): number[] {
   const times = new Set<number>(timeline.scenes.map((scene) => Math.floor((scene.startUs + scene.endUs) / 2)));
   for (let at = Math.floor(intervalUs / 2); at < timeline.totalUs; at += intervalUs) times.add(at);
   return [...times].filter((at) => at < timeline.totalUs).sort((a, b) => a - b);
@@ -53,7 +54,7 @@ const batchSize = 16;
  * 場面ごとの代表フレーム（場面の中央の時刻）をOCRし、登録済みの秘密情報の名前（重複なし）を返す。
  * OCRモデルの設定がなければ null。代表フレームの画像は workDir に書き、終わったら消す。
  */
-export async function ocrSecretScan(config: Config, videoPath: string, timeline: Timeline, redactor: Redactor, workDir: string,
+export async function ocrSecretScan(config: Config, videoPath: string, timeline: SamplingTimeline, redactor: Redactor, workDir: string,
   signal: AbortSignal): Promise<string[] | null> {
   if (!config.python || !config.ocrModel) return null;
   await mkdir(workDir, { recursive: true });

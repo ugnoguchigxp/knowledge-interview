@@ -94,7 +94,7 @@ function lintScene(scene: Scene, add: Add) {
   }
 }
 
-function lintCaptions(captions: readonly Caption[], duration: number, add: Add) {
+export function lintCaptions(captions: readonly Caption[], duration: number, add: Add) {
   let previous: Caption | undefined;
   for (const caption of captions) {
     const extra = { captionId: caption.id };

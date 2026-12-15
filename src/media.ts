@@ -321,7 +321,7 @@ export async function sampleFrames(
 
 export async function extractFrames(
   config: Config, original: string, info: MediaInfo, frames: FrameSample[],
-  destPattern: string, signal?: AbortSignal,
+  destPattern: string, signal?: AbortSignal, seekUs = 0,
 ) {
   if (!info.video || !frames.length) return;
   const stamps = frames.map((frame) => BigInt(frame.pts));
@@ -341,7 +341,7 @@ export async function extractFrames(
     return 'if(lte(pts\\,' + sorted[middle] + ')\\,' + select(from, middle) + '\\,' + select(middle + 1, to) + ')';
   };
   await run(config.ffmpeg, [
-    ...ffmpegBase, '-copyts', ...inputArgs(original), '-map', '0:' + info.video.index,
+    ...ffmpegBase, '-copyts', ...(seekUs > 0 ? ['-ss', seconds(seekUs)] : []), ...inputArgs(original), '-map', '0:' + info.video.index,
     '-vf', 'select=' + select(0, sorted.length - 1), '-an', '-frames:v', String(frames.length), '-fps_mode:v', 'passthrough',
     '-c:v', 'png', '-threads', '2', '-start_number', '0', destPattern,
   ], { signal });

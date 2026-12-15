@@ -9,12 +9,12 @@ import { createApi } from '../../src/api.js';
 import { processClaim } from '../../src/pipeline.js';
 import { run } from '../../src/process.js';
 import { Store } from '../../src/store.js';
-import { hasJapaneseAudio, hasWhisper, multipart, productionWeb, syntheticInput, temporary, testConfig } from '../fixtures.js';
+import { hasJapaneseAudio, hasLocalAsr, multipart, productionWeb, syntheticInput, temporary, testConfig } from '../fixtures.js';
 import { eventually, testProcesses } from './processes.js';
 
 const live = process.env.KI_TEST_LIVE_SERVER === '1';
 test('Chrome reviews and approves real analysis, then opens the offline package ' + (live ? '(live HTTP)' : '(in-memory HTTP)'), {
-  skip: !hasJapaneseAudio() || !hasWhisper() ? 'bun run setup:whisper and Japanese fixture audio are required' : false,
+  skip: !hasJapaneseAudio() || !hasLocalAsr() ? 'Local ASR and Japanese fixture audio are required' : false,
   timeout: 180_000,
 }, async (t) => {
   const temp = await temporary();
@@ -37,7 +37,7 @@ test('Chrome reviews and approves real analysis, then opens the offline package 
   page.setDefaultTimeout(18_000);
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const origin = processes ? await processes.startApi() : 'http://127.0.0.1:4318';
+  const origin = processes ? await processes.startApi() : `http://${config.host}:${config.port}`;
   // Chrome loads the production build. The test adapter routes HTTP to Fastify inject without a listener.
   if (!live) await page.route('**/*', async (route) => {
     const req = route.request();
@@ -67,9 +67,10 @@ test('Chrome reviews and approves real analysis, then opens the offline package 
   await page.goto(origin);
   await page.getByRole('button', { name: '＋ 新規プロジェクト' }).click();
   await page.getByLabel('プロジェクト名').fill('設備保全 実ブラウザ試験');
-  await page.getByLabel('設備', { exact: true }).fill('ポンプ AX-12');
+  await page.getByLabel('何ができるようになってほしいですか？').fill('ポンプ AX-12 の点灯を確認できる');
   await page.getByRole('button', { name: '作成', exact: true }).click();
   await page.getByRole('heading', { name: '設備保全 実ブラウザ試験' }).waitFor();
+  await page.getByText('目標　ポンプ AX-12 の点灯を確認できる').waitFor();
   await page.getByRole('button', { name: '用語辞書' }).click();
   await page.getByRole('button', { name: '用語を追加' }).click();
   await page.getByLabel('表記', { exact: true }).fill('点灯');
@@ -103,7 +104,10 @@ test('Chrome reviews and approves real analysis, then opens the offline package 
   }
   const asset = store.asset(assetId);
   assert.ok(asset.groups.some((group) => group.evidenceIds.length));
-  await page.getByText('ASR発話区間', { exact: false }).waitFor();
+  const transcript = store.transcript(assetId, asset.transcriptId)!;
+  if (config.japaneseAsr) assert.match(transcript.provider, /ja-t3-160/);
+  else assert.equal(transcript.timeSource, 'ASR発話区間');
+  await page.getByText(transcript.provider + ' · ' + transcript.timeSource, { exact: true }).waitFor();
   const player = page.getByLabel('閲覧用動画');
   await page.waitForFunction(() => {
     const video = document.querySelector<HTMLVideoElement>('video[aria-label="閲覧用動画"]');

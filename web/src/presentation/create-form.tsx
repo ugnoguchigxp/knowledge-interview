@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import type { Run } from '../client.js';
+import type { Project, Run } from '../client.js';
 import { createPresentation, type Material } from '../presentation-client.js';
 
-export function CreateForm({ projectId, material, run, onCreated }: {
-  projectId: string; material: Material; run: Run; onCreated: (id: string) => void;
+export function CreateForm({ projectId, material, run, onCreated, topic }: {
+  topic?: Project; projectId: string; material: Material; run: Run; onCreated: (id: string) => void;
 }) {
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
+  const [title, setTitle] = useState(topic?.name ?? '');
+  const [description, setDescription] = useState([topic?.learners && '学ぶ人　' + topic.learners,
+    topic?.goal && '目標　' + topic.goal].filter(Boolean).join('\n'));
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const approved = material.items.filter((entry) => entry.item.publishedId !== null);

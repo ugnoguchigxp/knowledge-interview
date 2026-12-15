@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CandidateGroup, Segment, Transcript } from '../../src/contracts.js';
-import { assetUrl, clock, dateLabel, send, type Detail, type Run } from './client.js';
+import { isCorrection, type CandidateGroup, type Segment, type Transcript } from '../../src/contracts.js';
+import { DictionaryRows } from './project-settings.js';
+import { assetUrl, canReview, clock, dateLabel, projectUrl, send, type Capabilities, type Detail, type Run } from './client.js';
 
-export function TranscriptReview({ detail, active, time, run, refresh, seek, loop, onKnowledge, onEvidence }: {
+export function TranscriptReview({ detail, active, correction, time, run, refresh, seek, loop, onKnowledge, onEvidence, openTimeline }: {
+  openTimeline: () => void; correction?: Capabilities['correction'];
   detail: Detail; active: Transcript | null; time: number; run: Run; refresh: () => void;
   seek: (at: number) => void; loop: (segment: Segment) => void; onKnowledge: (segment: Segment) => void;
   onEvidence: (group?: CandidateGroup) => void;
@@ -20,6 +22,13 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
   const conflict = changes && base !== (active?.id ?? null);
   const endpoint = assetUrl(detail.asset.id);
   const current = segments.find((segment) => segment.id === focus) || null;
+  const job = detail.jobs[0];
+  const running = job?.state === 'queued' || job?.state === 'running';
+  const correcting = job?.scope === 'correction' || job?.scope === 'dictionary';
+  const adjusting = correcting && running;
+  const suggestion = active && detail.transcripts.find(t => isCorrection(t.provider) && t.parent === active.id &&
+    (!correcting || job.state !== 'succeeded' || t.createdAt >= job.createdAt));
+  const before = active && isCorrection(active.provider) ? detail.transcripts.find(t => t.id === active.parent) : undefined;
   const displayCandidate = (id: string) => onEvidence(detail.asset.groups.find((group) => group.segmentId === id));
 
   useEffect(() => {
@@ -40,6 +49,15 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [changes]);
+
+  async function correct(scope: 'correction' | 'dictionary') {
+    if (!active || busy || running) return;
+    setBusy(true);
+    try {
+      await send(endpoint + '/jobs', 'POST', { mode: 'Balanced', scope, base: active.id });
+      refresh();
+    } finally { setBusy(false); }
+  }
 
   function begin(segment?: Segment) {
     setChanges(active?.segments ?? []);
@@ -84,9 +102,38 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
   }
   return <section className="panel transcript-panel">
     <div className="panel-heading">
-      <div><h2>文字起こし</h2>{active && <p className="muted">{active.provider} · {active.timeSource}</p>}</div>
-      {!changes && <button type="button" onClick={() => begin()}>文字起こしを編集</button>}
+      <div><h2>文字起こし</h2>{active && <p className="muted">{before && before.provider + ' · '}{active.provider} · {active.timeSource}</p>}</div>
+      {!changes && <div className="tools">
+        {!!segments.length && correction && <button type="button" className="primary" disabled={busy || running}
+          onClick={() => void run(() => correct('correction'))}>{adjusting ? '補正案を作成中…' : 'LLMで補正'}</button>}
+        <button type="button" onClick={() => begin()}>文字起こしを編集</button>
+      </div>}
     </div>
+    {!changes && !!segments.length && correction && <p className="muted">
+      {correction === 'local' ? '端末内で発話の文脈や用語集を照合します。レクチャーや画面の記録があれば参考にします。'
+        : '許可した外部モデルに伏字処理後の発話、プロジェクトの説明、承認済み用語を送ります。'}
+      補正案は選んでから採用できます。
+    </p>}
+    {!changes && !!segments.length && <details className="term-editor">
+      <summary>名寄せ辞書・再補正</summary>
+      <p className="muted">プロジェクトの用語辞書を使います。同じ正式表記に複数の別名を登録するには、別名ごとに行を追加してください。
+        承認済みの別名や読みを正式表記にそろえます。補正対象はこの素材の採用版です。</p>
+      <DictionaryRows path={projectUrl(detail.asset.projectId) + '/terms'} run={run} apply={correct}
+        llm={!!correction} blocked={busy || running} approve={canReview(detail.role)} />
+    </details>}
+    {!changes && correcting && !running && !suggestion && job.state === 'succeeded' &&
+      <p role="status" className="muted">{job.notices[0]}</p>}
+    {!changes && !adjusting && active && suggestion && <CorrectionReview key={suggestion.id}
+      original={active} corrected={suggestion} loop={detail.asset.info.audio ? loop : undefined} disabled={busy || running}
+      adopt={selected => {
+        setBusy(true);
+        void run(async () => {
+          await send(endpoint + '/transcripts/' + suggestion.id + '/adopt', 'POST', { base: active.id, selected });
+          setCompare(''); refresh();
+        }, '選択した補正を採用しました。元の版は比較できます。').finally(() => setBusy(false));
+      }} />}
+    {!changes && !adjusting && active && before && !suggestion && <CorrectionReview key={active.id}
+      original={before} corrected={active} loop={detail.asset.info.audio ? loop : undefined} />}
     {changes && <div className="notice"><span role="status">未保存{conflict ? ' · サーバーの採用版に更新があります' : ''}</span>
       <div className="tools"><button type="button" onClick={() => setChanges(null)}>編集を終了</button>
         <button type="button" className="primary" disabled={busy || !!conflict} onClick={save}>採用版を保存</button></div></div>}
@@ -96,6 +143,9 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
       <button type="button" onClick={() => {
         if (window.confirm('比較した内容で現在の採用版を更新できるようにしますか？')) setBase(active?.id ?? null);
       }}>比較した版を保存対象にする</button></details>}
+    {!changes && detail.asset.info.video && <button type="button" className="link" onClick={openTimeline}>
+      この発話と画面をレクチャーで確認
+    </button>}
     <label className="check follow"><input type="checkbox" checked={follow}
       onChange={(event) => setFollow(event.target.checked)} />再生位置に追従</label>
     {segments.length === 0 && <p className="muted">{active ? '認識された発話はありません。' : '文字起こしを準備しています。'}</p>}
@@ -114,7 +164,7 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
           <div className="tools small-tools">
             <button type="button" className="link" onClick={() => loop(segment)}>区間ループ</button>
             <button type="button" className="link" onClick={() => changes ? setFocus(segment.id) : begin(segment)}>編集</button>
-            {!changes && <><button type="button" className="link" onClick={() => onKnowledge(segment)}>知識に追加</button>
+            {!changes && <>{!detail.asset.info.video && <button type="button" className="link" onClick={() => onKnowledge(segment)}>知識に追加</button>}
               {detail.asset.info.video && <button type="button" className="link" onClick={() => displayCandidate(segment.id)}>画像候補</button>}</>}
           </div>
         </div>
@@ -144,6 +194,34 @@ export function TranscriptReview({ detail, active, time, run, refresh, seek, loo
       }}>比較した版を採用</button>}
     </details>}
   </section>;
+}
+
+function CorrectionReview({ original, corrected, loop, disabled, adopt }: {
+  original: Transcript; corrected: Transcript; loop?: (segment: Segment) => void;
+  disabled?: boolean; adopt?: (selected: string[]) => void;
+}) {
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const old = new Map(original.segments.map(s => [s.id, s]));
+  const changes = corrected.segments.flatMap(after => {
+    const before = old.get(after.id);
+    return before && before.text !== after.text ? [{ before, after }] : [];
+  });
+  const selected = changes.map(c => c.after.id).filter(id => !excluded.includes(id));
+  if (!changes.length) return null;
+  return <details className="correction-review" open={!!adopt}>
+    <summary>{adopt ? corrected.provider + '案' : '採用した' + corrected.provider}　{changes.length} 件</summary>
+    {changes.map(({ before, after }) => <div className="diff-row" key={after.id}>
+      <div>
+        {loop ? <button type="button" className="time-link" onClick={() => loop(before)}>{clock(before.startUs)} 原音</button>
+          : <small>{clock(before.startUs)}</small>}
+        {adopt && <label className="check"><input type="checkbox" checked={!excluded.includes(after.id)}
+          onChange={e => setExcluded(e.target.checked ? excluded.filter(id => id !== after.id) : [...excluded, after.id])} />採用</label>}
+      </div>
+      <div><p><small>原文</small>{before.text}</p><p><small>{adopt ? '補正案' : '採用版'}</small>{after.text}</p></div>
+    </div>)}
+    {adopt && <button type="button" className="primary" disabled={disabled || !selected.length}
+      onClick={() => adopt(selected)}>選んだ {selected.length} 件を採用</button>}
+  </details>;
 }
 
 function SegmentEditor({ entry, time, max, onChange, split, merge, canMerge, remove }: {

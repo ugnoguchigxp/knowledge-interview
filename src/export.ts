@@ -9,9 +9,11 @@ import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from 'docx';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
 import { Problem, type Config } from './config.js';
+import { addBraveRunner } from './brave/export.js';
 import { generateProject, lintScenario, type CodegenOptions, type GeneratedFile } from './codegen.js';
-import type { KnowledgeRevision, ScenarioItem, Segment } from './contracts.js';
+import { kinds, type KnowledgeRevision, type ScenarioItem, type Segment } from './contracts.js';
 import { assetDir, containedPath } from './media.js';
+import { isSceneImage, lectureStates, sceneLabels, timelineRows } from './scene-timeline.js';
 import type { Redactor } from './redact.js';
 import type { Asset, Store, StoredEvidence } from './store.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
@@ -34,7 +36,7 @@ const includeKinds: Partial<Record<Template, string[]>> = {
   guide: ['手順', '判断基準', '注意', '設定値', '安全'],
   maintenance: ['手順', '判断基準', 'トラブルシューティング', '注意', '例外', '設定値', '構成部品', '品質', '感覚知', '安全'],
   troubleshooting: ['トラブルシューティング', '例外', '判断基準', '感覚知'],
-  training: ['手順', '判断基準', '注意', '経験', '品質', '感覚知', '安全'],
+  training: kinds.filter(kind => kind !== '未解決質問'),
   tacit: ['経験', '例外', '感覚知', '判断基準'],
   decisions: ['判断基準', '品質', '設定値'],
   open: ['未解決質問'],
@@ -81,6 +83,8 @@ export function snapshot(store: Store, assetId: string, actor: string, options: 
   if (options.audience === 'approved' && !all.length) throw new Problem(409, '公開用に承認済みの知識がありません。');
   const filter = includeKinds[options.template];
   const layout = store.layout(assetId);
+  const topic = options.template === 'training' && options.audience === 'review' ? store.projectContext(asset.projectId) : null;
+  const intro = [topic?.learners && '学ぶ人　' + topic.learners, topic?.goal && '目標　' + topic.goal].filter(Boolean).join('\n');
   const rank = new Map(layout.order.map((id, index) => [id, index]));
   const active = store.transcript(assetId, asset.transcriptId);
   const stored = store.evidence(assetId);
@@ -100,9 +104,12 @@ export function snapshot(store: Store, assetId: string, actor: string, options: 
   const segments = options.audience === 'approved'
     ? (active?.segments || []).filter((s) => segmentIds.has(s.id)) : active?.segments || [];
   return {
-    asset, options, items, evidence, segments,
-    title: (layout.title || asset.name) + ' — ' + templates[options.template],
-    introduction: options.audience === 'review' ? layout.introduction : '',
+    asset, options, evidence, segments,
+    items: options.template === 'training' ? items.map(({ id, revision }) => ({
+      id, revision: { ...revision, body: { ...revision.body, questions: [] } },
+    })) : items,
+    title: (layout.title || topic?.name || asset.name) + ' — ' + templates[options.template],
+    introduction: options.audience === 'review' ? layout.introduction || intro : '',
     generatedAt: new Date().toISOString(),
   };
 }
@@ -204,7 +211,7 @@ function markdown(report: Report) {
   return lines.join('\n');
 }
 
-function subtitles(report: Report, srt: boolean) {
+function subtitles(report: Pick<Report, 'segments'>, srt: boolean) {
   const separator = srt ? ',' : '.';
   const cues = report.segments.map((s, i) => [
     ...(srt ? [String(i + 1)] : []), timecode(s.startUs, separator) + ' --> ' + timecode(s.endUs, separator),
@@ -356,7 +363,7 @@ function runtimeSource() {
 
 /** シナリオの版からPlaywrightのプロジェクトを生成する。生成できない場合は files が空で、理由が problems に入る。 */
 export async function generateScenario(
-  store: Store, item: ScenarioItem, asset: Asset, revisionId: string, audience: CodegenOptions['audience'],
+  store: Store, item: ScenarioItem, asset: Asset, revisionId: string, audience: CodegenOptions['audience'], scriptOnly = false,
 ) {
   const revision = store.scenarioRevisionOf(item.id, revisionId);
   const secrets = store.secretInfos(asset.projectId);
@@ -364,7 +371,7 @@ export async function generateScenario(
   let files: GeneratedFile[] = [];
   try {
     files = generateProject(revision.body, {
-      scenarioId: item.id, revisionId: revision.id, projectId: asset.projectId, sourceName: asset.name, audience,
+      scenarioId: item.id, revisionId: revision.id, projectId: asset.projectId, sourceName: asset.name, audience, scriptOnly,
       secrets: secrets.map(({ name, kind, origins, passwordOnly }) => ({ name, kind, origins, passwordOnly })),
       generatedAt: new Date().toISOString(),
     }, await runtimeSource());
@@ -380,21 +387,24 @@ export async function generateScenario(
  * 圧縮の前に各ファイルを登録済みの秘密情報の値で検査し、見つかれば出力しない。
  */
 export async function writeScenario(
-  config: Config, store: Store, scenarioId: string, actor: string, audience: 'review' | 'approved', vault: Vault = openVault(config),
+  config: Config, store: Store, scenarioId: string, actor: string, audience: 'review' | 'approved', vault: Vault = openVault(config), scriptOnly = false,
 ) {
   const role = audience === 'review' ? 'editor' : 'viewer';
   const { item, asset } = store.scenarioFor(scenarioId, actor, role);
   if (audience === 'approved' && !item.publishedId) throw new Problem(409, '承認済みの操作手順がありません。');
-  const { revision, files, problems } = await generateScenario(store, item, asset, audience === 'approved' ? item.publishedId! : item.draftId, audience);
+  const { revision, files, problems } = await generateScenario(store, item, asset, audience === 'approved' ? item.publishedId! : item.draftId, audience, scriptOnly);
   if (!files.length) throw new Problem(422, 'コードを生成できません。' + problems.join(' '));
+  if (scriptOnly && !problems.length && !config.tokens.size && store.access(asset.projectId, actor) === 'owner') {
+    await addBraveRunner(files, revision.body);
+  }
   const images: { name: string; path: string }[] = [];
-  if (audience === 'review') {
+  if (audience === 'review' && !scriptOnly) {
     const stored = new Map(store.evidence(asset.id).map((entry) => [entry.id, entry]));
     for (const [index, step] of revision.body.steps.entries()) for (const side of ['before', 'after'] as const) {
       const entry = step.evidence[side] ? stored.get(step.evidence[side]!) : undefined;
       // ZIPの項目名に利用者が編集できるIDを使わない（../ による展開先外への書き込みを防ぐ）
       const label = String(index + 1).padStart(3, '0') + '-' + step.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
-      if (entry?.kind === 'image') images.push({ name: 'evidence/' + label + '-' + side + '.png', path: containedPath(assetDir(config, asset.id), entry.path) });
+      if (entry?.kind === 'image') images.push({ name: 'evidence/' + label + '-' + side + (entry.path.endsWith('.webp') ? '.webp' : '.png'), path: containedPath(assetDir(config, asset.id), entry.path) });
     }
   }
   const redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map((secret) => secret.name));
@@ -415,8 +425,84 @@ export async function writeScenario(
     await done;
     store.scenarioFor(scenarioId, actor, role);
     return { path, mime: 'application/zip', size: (await stat(path)).size, cleanup, stream: () => createReadStream(path),
-      filename: 'scenario-' + item.id.slice(0, 8) + '-' + audience + '.zip' };
+      filename: 'scenario-' + item.id.slice(0, 8) + '-' + (scriptOnly ? 'script' : audience) + '.zip' };
   } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+/** 編集者向けの時系列。承認用の資料と分け、無音区間も全出現を原本時刻で記録する。 */
+export async function writeTimeline(config: Config, store: Store, assetId: string, actor: string, vault: Vault = openVault(config)) {
+  const asset = store.assetFor(assetId, actor, 'editor');
+  const redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+  const segments = redactor.segments(store.transcript(assetId, asset.transcriptId)?.segments ?? []).segments;
+  const stored = store.evidence(assetId);
+  const sources = new Map(stored.map(e => [e.id, e.path]));
+  const rows = timelineRows(stored.filter(isSceneImage), segments);
+  const images: { path: string; name: string }[] = [];
+  const events = rows.map(row => {
+    if (row.speech) return { type: 'speech' as const, startUs: row.at, endUs: row.speech.endUs,
+      text: row.speech.text, speaker: row.speech.speaker, id: row.speech.id };
+    const image = row.image;
+    const name = 'frames/' + String(images.length + 1).padStart(6, '0') + '-' + timecode(row.at).replaceAll(':', '-') + '.webp';
+    images.push({ name, path: containedPath(assetDir(config, assetId), sources.get(image.id)!) });
+    return { type: 'scene' as const, startUs: row.at, file: name, id: image.id, pts: image.pts, timeBase: image.timeBase,
+      kind: image.scene.kind, label: sceneLabels[image.scene.kind] };
+  });
+  if (!images.length) throw new Problem(422, '先に場面画像を抽出してください。');
+  const title = escapeHtml(redactor.text(asset.name));
+  const lectures = store.lectures(assetId).map(({ title, note, startUs, endUs, status, basis, segmentIds, imageIds, highlights }) =>
+    ({ title: redactor.text(title), note: redactor.text(note), startUs, endUs, status, basis, segmentIds, imageIds, highlights }));
+  const byId = new Map(events.map(event => [event.id, event]));
+  const render = (event: typeof events[number]) => '<article><time>' + timecode(event.startUs) + '</time>' +
+    (event.type === 'scene' ? '<figure><figcaption>' + event.label + '</figcaption><a href="' + event.file +
+      '"><img loading="lazy" src="' + event.file + '" alt="' + event.label + '"></a></figure>'
+      : '<p>' + escapeHtml((event.speaker ? event.speaker + '　' : '') + event.text) + '</p>') + '</article>';
+  const body = lectures.length ? lectures.map(p => {
+    const selected = p.highlights.map(id => byId.get(id)).map(e => e?.type === 'scene'
+      ? '<a href="' + e.file + '"><img loading="lazy" src="' + e.file + '" alt="' + timecode(e.startUs) + '"></a>' : '').join('');
+    const source = events.filter(e => e.startUs >= p.startUs && e.startUs < p.endUs);
+    return '<section><h2>' + timecode(p.startUs) + '　' + escapeHtml(p.title) + '</h2><p>' +
+      lectureStates[p.status] + '　' + escapeHtml(p.note) + '</p><div class="shots">' + selected +
+      '</div><details><summary>発話 ' + p.segmentIds.length + ' 件と画面 ' + p.imageIds.length + ' 枚</summary>' +
+      source.map(render).join('\n') + '</details></section>';
+  }).join('\n') : events.map(render).join('\n');
+  const html = '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>' + title + ' の時系列</title><style>body{margin:2rem auto;padding:0 1rem;max-width:58rem;font:16px/1.6 sans-serif;color:#163335}' +
+    'article{display:grid;grid-template-columns:8em minmax(0,1fr);gap:.7em;padding:1em 0;border-top:1px solid #dce7e4}' +
+    '.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.5em;margin:1em 0}section{margin:2em 0}' +
+    'time,figcaption{color:#086552}time{font:14px monospace}figure,p{margin:0}img{width:100%}@media(max-width:540px){article{display:block}}</style>' +
+    '<h1>' + title + '</h1><p>原本の時系列　' + images.length + ' 枚 · ' + segments.length + ' 発話　レビュー用</p>' + body + '</html>';
+  const manifest = JSON.stringify({ assetId, transcriptId: asset.transcriptId, durationUs: asset.info.durationUs, lectures, events }, null, 2);
+  const vtt = subtitles({ segments }, false);
+  guardSecrets(redactor, manifest, html, vtt);
+  const dir = await mkdtemp(join(tmpdir(), 'ki-timeline-'));
+  const path = join(dir, 'timeline.zip');
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  const out = createWriteStream(path, { mode: 0o600 });
+  const archive = archiver('zip', { zlib: { level: 5 } });
+  try {
+    const done = finished(out);
+    void done.catch(() => {});
+    archive.on('error', error => out.destroy(error));
+    archive.on('warning', error => out.destroy(error));
+    archive.pipe(out);
+    archive.append(html, { name: 'index.html' });
+    archive.append(manifest, { name: 'timeline.json' });
+    archive.append(vtt, { name: 'transcript.vtt' });
+    for (const image of images) {
+      const entry = { name: image.name, store: true };
+      archive.file(image.path, entry);
+    }
+    await Promise.all([archive.finalize(), done]);
+    store.assetFor(assetId, actor, 'editor');
+    store.recordExport(asset.projectId, actor, 'timeline.export.review', assetId);
+    return { filename: 'timeline-' + assetId.slice(0, 8) + '.zip', stream: () => createReadStream(path),
+      size: (await stat(path)).size, cleanup, path };
+  } catch (error) {
+    archive.abort();
+    out.destroy();
     await cleanup();
     throw error;
   }

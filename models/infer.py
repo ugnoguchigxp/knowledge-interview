@@ -267,14 +267,55 @@ def knowledge(model_id, messages):
     return tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
 
-def knowledge_mlx(model_id, messages):
-    from mlx_vlm import generate, load
+def knowledge_mlx(model_id, batches, correction=False):
+    from mlx_vlm import generate, load, stream_generate
     from mlx_vlm.prompt_utils import apply_chat_template
 
     model, processor = load(model_id)
     # 推論型のテンプレート（LFM3-VLなど）は既定で思考を出力し、JSONの前に出力上限を使い切るため止める。
-    prompt = apply_chat_template(processor, model.config, messages, num_images=0, enable_thinking=False)
-    return generate(model, processor, prompt=prompt, temperature=0.0, max_tokens=2048).text
+    replies = []
+    for messages in batches:
+        prompt = apply_chat_template(processor, model.config, messages, num_images=0, enable_thinking=False)
+        if not correction:
+            replies.append(generate(model, processor, prompt=prompt, temperature=0.0, max_tokens=2048).text)
+            continue
+        # The local model can append explanations. Stop at the first complete JSON object.
+        answer = ""
+        for chunk in stream_generate(model, processor, prompt=prompt, temperature=0.0, max_tokens=512):
+            answer += chunk.text
+            if "}" in chunk.text:
+                try:
+                    value, _ = json.JSONDecoder().raw_decode(answer.strip().removeprefix("```json").strip())
+                except ValueError:
+                    continue
+                if isinstance(value, dict):
+                    answer = json.dumps(value, ensure_ascii=False)
+                    break
+        replies.append(answer)
+    return replies
+
+
+def lecture_mlx(model_id, requests):
+    """A lecture may use several chronological frames. Load the VLM once per batch."""
+    from PIL import Image
+    from mlx_vlm import generate, load
+    from mlx_vlm.prompt_utils import apply_chat_template
+
+    model, processor = load(model_id)
+    replies = []
+    for request in requests:
+        images = []
+        for path in request["images"]:
+            with Image.open(path) as source:
+                source.thumbnail((1024, 640))
+                images.append(source.convert("RGB"))
+        prompt = apply_chat_template(
+            processor, model.config, [{"role": "user", "content": request["prompt"]}],
+            num_images=len(images), enable_thinking=False,
+        )
+        replies.append(generate(model, processor, prompt=prompt, image=images or None,
+                                temperature=0.0, max_tokens=256).text)
+    return replies
 
 
 def main():
@@ -306,8 +347,12 @@ def main():
         output = diarize(model_id, request["path"])
     elif task == "knowledge":
         output = knowledge(model_id, request["messages"])
+    elif task == "lecture-mlx":
+        output = lecture_mlx(model_id, request["requests"])
     elif task == "knowledge-mlx":
-        output = knowledge_mlx(model_id, request["messages"])
+        output = knowledge_mlx(model_id, [request["messages"]])[0]
+    elif task == "correction-mlx":
+        output = knowledge_mlx(model_id, request["batches"], correction=True)
     else:
         raise ValueError("Unsupported Ki model operation")
     print("KI_JSON " + json.dumps(output, ensure_ascii=False, allow_nan=False))

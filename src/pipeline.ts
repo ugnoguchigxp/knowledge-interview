@@ -1,7 +1,7 @@
 import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { CandidateGroup, Job, Keyframe, KnowledgeBody, KnowledgeImage, Mode, Observation, Segment, StepRunResult } from './contracts.js';
+import type { CandidateGroup, Job, Keyframe, KnowledgeBody, KnowledgeImage, Mode, Observation, Segment, StepRunResult, ScenarioBody } from './contracts.js';
 import { paramNamePattern } from './contracts.js';
 import { Problem, messageOf, providerEndpoint, type Config } from './config.js';
 import {
@@ -9,8 +9,13 @@ import {
   prepareMedia, sampleFrames, seconds, waveform, type FrameSample, type PreparedMedia,
 } from './media.js';
 import { run } from './process.js';
-import { correctTranscript } from './correction.js';
-import { type Authorization, generateKnowledge, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
+import { correctTranscript, correctionContext, dictionaryCorrection, localCorrectionModel } from './correction.js';
+import { type Authorization, generateKnowledge, hasTextModel, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
+import { generateLectures } from './lectures.js';
+import { ktBlocker } from './kt.js';
+import { cameraScenes, captureScenes, screenScenes, type ScenePlan } from './scene-media.js';
+import { sampleScreen } from './screen.js';
+import { ktChapters, ktScenario, uncitedChapters } from './kt-extract.js';
 import { conditionQuestions, parameterQuestions, runQuestions } from './learning.js';
 import { Redactor } from './redact.js';
 import { analyzeScreen, type NBox, type OcrLine } from './steps.js';
@@ -18,6 +23,8 @@ import { prepareKnowledgeImages, secretRegionsFor, type OutgoingImage } from './
 import { keyframeObservations, readKeyframes } from './keyframe-reading.js';
 import { keyframeLimit, selectKeyframes } from './keyframes.js';
 import type { Asset, ClaimedJob, Store, StoredEvidence } from './store.js';
+import { bravePlan, requireLocalBrave } from './brave/plan.js';
+import { verifyBrave } from './brave/verify.js';
 import { llmChooser, verifyScenario } from './verify.js';
 import { openVault, projectRedactor, type Vault } from './vault.js';
 import type { SecretPolicy } from '../runtime/ki-runtime.js';
@@ -28,6 +35,7 @@ type JobOptions = {
   signal?: AbortSignal; onError?: (error: unknown) => void;
   /** 秘密情報の保管庫。省略時は設定（KI_VAULT）に従う */
   vault?: Vault;
+  startBridge?: Parameters<typeof verifyBrave>[0]['start'];
   onStage?: (stage: string, milliseconds: number, reused: boolean) => void;
 };
 const bounds = (startUs: number, endUs: number, durationUs: number): Span =>
@@ -123,7 +131,7 @@ async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset
     return { primary: [], candidate: [], provider: '発話なし', timeSource: '原本時刻' };
   }
   let speechRanges: Span[] | undefined;
-  if (config.python && config.vadModel && job.mode !== 'Fast') {
+  if (!config.japaneseAsr && config.python && config.vadModel && job.mode !== 'Fast') {
     speechRanges = await optional(notices, 'Silero VAD', signal, async () => {
       const response = await localModel(config, 'vad', config.vadModel!, { path: source }, signal);
       if (!Array.isArray(response)) throw new Error('VAD result');
@@ -140,15 +148,16 @@ async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset
       return valid;
     });
   }
-  for (const area of speechRanges ?? [range]) {
+  // 日本語ASRは一度だけモデルを読み込み、アダプター側で無音に近い位置を選んで分割する。
+  if (config.japaneseAsr) ranges.push(range);
+  else for (const area of speechRanges ?? [range]) {
     for (let cursor = area.startUs; cursor < area.endUs; cursor += 89_000_000) {
       const endUs = Math.min(area.endUs, cursor + 90_000_000);
       ranges.push({ startUs: cursor, endUs });
       if (endUs === area.endUs) break;
     }
   }
-  const terms = store.approvedTerms(asset.projectId)
-    .map((term) => term.spelling).slice(0, 40).join('、');
+  const terms = [...new Set(store.approvedTerms(asset.projectId).map(term => term.spelling))].slice(0, 40).join('、');
   const found: Segment[] = [];
   let provider = '発話なし';
   let timeSource = '原本時刻';
@@ -157,7 +166,8 @@ async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset
     const wave = partial ? join(directory, prefix + '-audio-' + index + '.wav') : source;
     if (partial) await audioSlice(config, source, chunk, wave, false, signal);
     const result = await transcribe(config, wave, chunk.endUs - chunk.startUs, chunk.startUs,
-      join(directory, 'asr-' + job.id.slice(0, 8) + '-' + job.token.slice(0, 8) + '-' + index), acting, signal, false, terms);
+      join(directory, 'asr-' + job.id.slice(0, 8) + '-' + job.token.slice(0, 8) + '-' + index), acting, signal, false, terms, job.scope === 'kt',
+      fraction => store.progress(job, '日本語の音声認識　' + Math.floor(fraction * 100) + '%', 30 + Math.floor(fraction * 9)));
     provider = result.provider;
     timeSource = result.timeSource;
     for (const line of result.segments) {
@@ -166,11 +176,12 @@ async function analyzeAudio(config: Config, store: Store, job: ClaimedJob, asset
       found.push(line);
     }
   }
+  if (job.scope === 'kt' && !found.length) notices.push('発話を認識できませんでした。話者タブで字幕を追加できます。');
   const outside = job.section ? baseTranscript?.segments.filter((s) => s.endUs <= range.startUs || s.startUs >= range.endUs) || [] : [];
   const merge = (lines: Segment[]) => [...outside, ...lines].sort((a, b) => a.startUs - b.startUs || a.endUs - b.endUs);
   let primary = merge(found);
   let candidate: Segment[] = [];
-  if (job.mode !== 'Fast' && found.length) {
+  if (job.mode !== 'Fast' && found.length && (!config.japaneseAsr || config.secondWhisperModel)) {
     const doubtful = found.filter((line) => line.endUs - line.startUs <= 24_000_000 && (
       /\d|[A-Z]{2}|\bno\b|ない|禁止/u.test(line.text) || (line.score != null && line.score < 0.5) ||
       line.text.length / Math.max((line.endUs - line.startUs) / 1e6, 0.2) > 16 ||
@@ -326,8 +337,9 @@ async function cameraKeyframes(config: Config, asset: Asset, original: string, f
 
 async function buildEvidence(config: Config, asset: Asset, prepared: PreparedMedia, original: string,
   segments: Segment[], mode: ClaimedJob['mode'], directory: string, prefix: string, signal: AbortSignal, notices: string[],
-  section: Span | null, existing: StoredEvidence[], queryHints: ReadonlyMap<string, string>, redactor: Redactor) {
-  const frames = (await sampleFrames(config, original, asset.info, signal)).filter((frame) =>
+  section: Span | null, existing: StoredEvidence[], queryHints: ReadonlyMap<string, string>, redactor: Redactor,
+  samples: FrameSample[]) {
+  const frames = samples.filter((frame) =>
     !section || inWindow(frame.timeUs, bounds(section.startUs - 15_000_000, section.endUs + 12_000_000, asset.info.durationUs)));
   const estimates = new Map<string, Span[]>();
   const playback = containedPath(directory, prepared.playback);
@@ -502,12 +514,29 @@ async function cleanAttempts(config: Config, store: Store, job: ClaimedJob, ownT
   } catch { /* A deleted asset or directory may already have been collected. */ }
 }
 
+/** 明示したモデル設定を優先する。既にある MLX 環境だけを使い、自動ダウンロードはしない。 */
+export async function ktModelConfig(config: Config): Promise<Config> {
+  if (!config.ktLocal || config.knowledgeModel || config.llmUrl || process.platform !== 'darwin') return config;
+  const mlxPython = config.mlxPython ?? join(config.dataDir, 'mlx-venv/bin/python');
+  const root = join(config.dataDir, 'hf/hub/models--mlx-community--Qwen3-VL-4B-Instruct-4bit/snapshots');
+  try {
+    if (!(await stat(mlxPython)).isFile()) return config;
+    const installed = (await readdir(root)).filter(name => /^[0-9a-f]{40}$/.test(name));
+    if (installed.length !== 1) return config;
+    const knowledgeModel = join(root, installed[0]);
+    if ((await stat(join(knowledgeModel, 'model.safetensors'))).isFile()) {
+      return { ...config, mlxPython, knowledgeModel, knowledgeMlx: true };
+    }
+  } catch { /* 未導入の場合は引用と質問を表示する */ }
+  return config;
+}
+
 /**
  * 知識抽出に添える場面画像を、送る直前の秘密情報・許可・同意で判定して用意する。
  * 送れる画像がなければ undefined（文字だけの抽出）。送った枚数は監査に残す。
  */
 async function knowledgeImages(config: Config, store: Store, asset: Asset, keyframes: Keyframe[], redactor: Redactor,
-  directory: string, prefix: string, jobId: string, signal: AbortSignal, notices: string[],
+  directory: string, prefix: string, jobId: string, signal: AbortSignal, notices: string[], screen?: ScenarioBody,
 ): Promise<{ list: KnowledgeImage[]; kind: 'frame' | 'screen-image' } | undefined> {
   if (!config.llmVision || !config.llmUrl || !config.llmModel) return undefined;
   if (!keyframes.length) {
@@ -521,8 +550,8 @@ async function knowledgeImages(config: Config, store: Store, asset: Asset, keyfr
   const known = new Map(store.evidence(asset.id).map((entry) => [entry.id, entry]));
   const regions = kind === 'screen-image' ? (() => {
     const scenario = store.scenarios(asset.id)[0];
-    if (!scenario) return new Map<string, NBox[]>();
-    return secretRegionsFor({ steps: store.scenarioRevisionOf(scenario.id, scenario.draftId).body.steps, keyframes });
+    const steps = [...(screen?.steps ?? []), ...(scenario ? store.scenarioRevisionOf(scenario.id, scenario.draftId).body.steps : [])];
+    return steps.length ? secretRegionsFor({ steps, keyframes }) : new Map<string, NBox[]>();
   })() : new Map();
   const outgoing: OutgoingImage[] = keyframes.flatMap((keyframe) => {
     const entry = known.get(keyframe.evidenceId);
@@ -594,11 +623,28 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       if (scenario.assetId !== asset.id) throw new Problem(404, '操作手順が見つかりません。');
       const revision = store.scenarioRevisionOf(scenario.id, target.revisionId);
       const body = revision.body;
-      const infos = new Map(store.secretInfos(asset.projectId).map((secret) => [secret.name, secret]));
+      const blocked = ktBlocker(body);
+      if (blocked) throw new Problem(422, blocked);
       const allowedOrigins = store.allowedVerifyOrigins(asset.projectId, body);
       if (!allowedOrigins.length) {
         throw new Problem(422, '検証を許可された接続先がありません。プロジェクトの検証用接続先に、シナリオの接続先を登録してください。');
       }
+      // ログイン済みタブでの再生は画像・OCR・LLM 修正・秘密情報の入力を一切経由しない。
+      if (target.browser === 'brave') {
+        const executable = requireLocalBrave(config, target.allowDestructive);
+        const plan = bravePlan(body, target.parameters, allowedOrigins);
+        await stage('verify', 'Brave で接続を許可してください', 20, () => verifyBrave({
+          executable, plan, stepIds: body.steps.map(s => s.id), signal, start: options.startBridge,
+          beforeStep: index => {
+            if (!store.allowedVerifyOrigins(asset.projectId, body).includes(plan.origin)) {
+              throw new Problem(422, '接続先の許可が取り消されたため、Brave の検証を停止しました。');
+            }
+            store.progress(job, 'Brave で手順 ' + (index + 1) + ' / ' + body.steps.length + ' を検証', 20 + Math.round(70 * index / body.steps.length));
+          },
+        }), results => store.addScenarioRun(job.id, scenario.id, revision.id, results, []).id, () => ['Playwright MCP Bridge']);
+        return;
+      }
+      const infos = new Map(store.secretInfos(asset.projectId).map((secret) => [secret.name, secret]));
       const policies: Record<string, SecretPolicy> = {};
       for (const name of new Set([...body.secrets, ...body.parameters.filter((p) => p.kind === 'sensitive').map((p) => p.name)])) {
         const info = infos.get(name);
@@ -658,18 +704,22 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       await rm(outputDir, { recursive: true, force: true });
     }
 
-    // 録画のない会議の文字起こしは、知識候補の工程だけを実行する。
+    const dictionary = job.scope === 'dictionary';
+    const manualCorrection = dictionary || job.scope === 'correction';
+    if (manualCorrection && store.step(job.id, 'correction-base') !== asset.transcriptId) {
+      throw new Problem(409, '補正開始前に採用版が変わりました。現在の版から補正をやり直してください。');
+    }
     const textOnly = asset.info.format === 'transcript';
-    if (textOnly && job.scope !== 'knowledge') notices.push('文字起こしのみの素材のため、音声・映像の工程は省略しました。');
-    const prepared = textOnly || job.scope === 'verify' ? null : asset.prepared || await stage('media', '閲覧用メディアを作成', 10,
+    if (textOnly && !manualCorrection && job.scope !== 'knowledge') notices.push('文字起こしのみの素材のため、音声・映像の工程は省略しました。');
+    const prepared = textOnly || manualCorrection || job.scope === 'verify' ? null : asset.prepared || await stage('media', '閲覧用メディアを作成', 10,
       () => prepareMedia(config, original, asset.info, directory, prefix, signal),
       (value) => {
         store.prepare(asset.id, value);
         return value;
       }, () => ['FFmpeg']);
 
-    if (job.scope === 'verify') {
-      await verifyStage();
+    if (job.scope === 'verify' || job.scope === 'media') {
+      if (job.scope === 'verify') await verifyStage();
       signal.throwIfAborted();
       store.finish(job, 'succeeded', null, [...new Set(notices.map((notice) => redactor.text(notice)))]);
       return;
@@ -677,11 +727,17 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
 
     let transcript = store.transcript(asset.id, asset.transcriptId);
     let recognized: string | null = null;
-    if (prepared && (job.scope === 'all' || job.scope === 'audio')) {
+    const kt = job.scope === 'kt';
+    if (kt && (!asset.info.video || asset.capture !== 'screen')) throw new Problem(422, 'KT の抽出には画面録画を指定してください。');
+    if (kt && !asset.info.audio && !transcript?.segments.length) notices.push('音声トラックがないため、画面から候補を作ります。');
+    if (kt && transcript?.segments.length) notices.push('採用中の文字起こしを使いました。');
+    if (prepared && (job.scope === 'all' || job.scope === 'audio' || (kt && !!asset.info.audio && !transcript?.segments.length))) {
       const id = await stage('speech', '文字起こし', 30,
         async () => {
           // DBに値を残さないため、保存の前に伏字にする。
-          const value = await analyzeAudio(config, store, job, asset, prepared, directory, prefix, signal, notices);
+          const recognize = () => analyzeAudio(config, store, job, asset, prepared, directory, prefix, signal, notices);
+          const value = kt ? await optional(notices, '音声認識（モデルの設定や音声送信の許可を確認してください）', signal, recognize) : await recognize();
+          if (!value) return null;
           const primary = redactor.segments(value.primary);
           const candidate = redactor.segments(value.candidate);
           if (primary.redacted.length || candidate.redacted.length) {
@@ -690,45 +746,60 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           return { ...value, primary: primary.segments, candidate: candidate.segments };
         },
         (value) => {
+          if (!value) return null;
           const id = store.addTranscript(asset.id, value.primary, value.provider, value.timeSource, asset.transcriptId);
+          if (kt && asset.transcriptId && !transcript?.segments.length && value.primary.length) store.adoptGenerated(asset.id, id, asset.transcriptId);
           if (value.candidate.length) store.addTranscript(asset.id, value.candidate, '部分再認識候補', value.timeSource, id, false);
           return id;
-        }, (value) => [value.provider, job.mode === 'Fast' ? undefined : config.secondWhisperModel]);
-      if (!transcript) transcript = store.transcript(asset.id, id);
+        }, (value) => [value?.provider, job.mode === 'Fast' ? undefined : config.secondWhisperModel]);
+      if (!transcript || kt) transcript = store.transcript(asset.id, store.asset(asset.id).transcriptId ?? id);
       recognized = id;
     }
-    const recognition = recognized ? store.transcript(asset.id, recognized) : null;
-    // 補正は、今回の音声認識の版が採用中のときだけ行う。人が採用した版があれば、再認識の版は候補に留まり、
-    // 補正しても使われないため、送信と費用を省く。
-    const correctable = !!recognition?.segments.length && !!config.correctionModel &&
-      (store.step(job.id, 'correct') !== undefined || store.asset(asset.id).transcriptId === recognition.id);
+    const recognition = manualCorrection ? transcript : recognized ? store.transcript(asset.id, recognized) : null;
+    const correction = !dictionary && recognition?.segments.length && (manualCorrection || config.japaneseAsr) && config.localCorrection && !config.llmUrl
+      ? await ktModelConfig(config) : config;
+    const localModelId = !dictionary && (manualCorrection || config.japaneseAsr) ? localCorrectionModel(correction) : undefined;
+    const correctionModel = dictionary ? '承認済み用語辞書' : config.correctionModel || localModelId;
+    // 再認識の候補も端末内なら補正する。外部への送信は今回の認識結果が採用中のときに限る。
+    const correctable = !!recognition?.segments.length && !!correctionModel &&
+      (localModelId || store.step(job.id, 'correct') !== undefined || store.asset(asset.id).transcriptId === recognition.id);
+    if (manualCorrection && !correctable) throw new Problem(422, '補正には文字起こしと有効な補正モデルが必要です。');
     if (recognition?.segments.length && config.correctionModel && !correctable) {
       notices.push('採用中の文字起こしがあるため、LLMによる補正は省略しました。');
     }
     if (recognition && correctable) {
       const base = recognition;
-      const id = await stage('correct', '文字起こしを文脈で補正', 40, async () => {
-        // プロジェクトの説明と用語も、発話と同じく伏字を通してから送る。
-        const context = redactor.json({ ...store.projectContext(asset.projectId),
-          terms: store.approvedTerms(asset.projectId).map((term) => term.spelling) });
-        const result = await optional(notices, '文字起こしの補正', signal, () => correctTranscript(config,
-          redactor.segments(base.segments).segments, context,
-          (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal));
+      const id = await stage('correct', dictionary ? '承認済みの辞書で名寄せ' : '文字起こしを文脈で補正', 40, async () => {
+        const context = redactor.json(correctionContext(store, asset, !!localModelId));
+        const lines = redactor.segments(base.segments).segments;
+        const apply = async () => dictionary ? dictionaryCorrection(lines, context) : correctTranscript(correction, lines, context,
+          (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal);
+        const result = manualCorrection ? await apply() : await optional(notices, '文字起こしの補正', signal, apply);
         if (result) {
-          notices.push('文字起こしを文脈で補正しました（変更 ' + result.changed + ' 件、安全確認で不採用 ' + result.rejected + ' 件）。');
+          const report = '（変更 ' + result.changed + ' 件、安全確認で不採用 ' + result.rejected + ' 件）。';
+          notices.push((dictionary ? '辞書で名寄せしました' : manualCorrection ? 'LLMで補正候補を確認しました' : '文字起こしを文脈で補正しました') +
+            report + (result.changed ? '' : '原文を保持しました。'));
           if (result.failedChunks) notices.push('文字起こしの補正で ' + result.failedChunks + ' 区切りの結果を取得できませんでした。');
         }
         // モデルの出力も保存の前に伏字を通す。
-        return result?.changed ? { ...result, segments: redactor.segments(result.segments).segments } : null;
+        if (!result?.changed) return null;
+        const latest = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+        return { ...result, aliases: latest.json(result.aliases), segments: latest.segments(result.segments).segments };
       }, (value) => {
         if (!value) return null;
-        const corrected = store.addTranscript(asset.id, value.segments, 'LLM補正', base.timeSource, base.id, false);
+        const corrected = store.addTranscript(asset.id, value.segments, dictionary ? '辞書補正' : 'LLM補正', base.timeSource, base.id, false);
+        if (manualCorrection) return corrected;
         if (value.aliases.length) store.proposeTerms(asset.projectId, value.aliases);
         // 人が別の版を採用していれば、補正版は候補として残すだけにする。
         store.adoptGenerated(asset.id, corrected, base.id);
         return corrected;
-      }, (value) => value ? [config.correctionModel] : []);
+      }, () => [correctionModel]);
       if (id && transcript?.id === base.id) transcript = store.transcript(asset.id, store.asset(asset.id).transcriptId) ?? transcript;
+    }
+    if (manualCorrection) {
+      signal.throwIfAborted();
+      store.finish(job, 'succeeded', null, notices.map(notice => redactor.text(notice)));
+      return;
     }
     if ((job.scope === 'alignment' || (job.scope === 'all' && job.mode === 'High Accuracy')) && transcript?.segments.length && prepared?.audio) {
       const base = transcript;
@@ -744,14 +815,21 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
     let groups = asset.groups;
     let observations: [string, string[]][] = groups.flatMap((group) =>
       group.segmentId && group.observations?.length ? [[group.segmentId, group.observations]] : []);
-    const screenScope = job.scope === 'screen' || (job.scope === 'all' && asset.capture === 'screen');
+    let ktScreen: ScenarioBody | undefined;
+    let plan: ScenePlan | undefined;
+    let detected: ScenarioBody | undefined;
+    const sourceImages = () => store.evidence(asset.id).filter(e => !e.path.endsWith('.webp'));
+    const screenScope = kt || job.scope === 'screen' || (job.scope === 'all' && asset.capture === 'screen');
     if (prepared && screenScope) {
-      await stage('screen', '画面操作を解析', 58, async () => {
+      const screen = await stage('screen', '画面操作を解析', 58, async () => {
+        const sample = await sampleScreen(config, original, asset.info, asset.screen, signal);
+        plan = screenScenes(sample);
         const result = await analyzeScreen({
-          config, asset, settings: asset.screen, original, segments: selected, mode: job.mode, directory, prefix, signal, notices,
-          redactor, secretNames, existing: store.evidence(asset.id), section: job.section,
+          sample, config, asset, settings: asset.screen, original, segments: selected, mode: job.mode, directory, prefix, signal, notices,
+          redactor, secretNames, existing: sourceImages(), section: job.section,
           authorize: (origin, kind) => store.allowProvider(asset.projectId, origin, kind),
         });
+        detected = result.body;
         const body = redactor.json(result.body);
         let questions = body.questions;
         try {
@@ -772,13 +850,22 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       }, (value) => {
         for (const entry of value.evidence) store.addEvidence(entry);
         if (value.keyframes) store.setKeyframes(asset.id, value.keyframes);
+        if (kt) return { body: value.body, transcriptId: transcript?.id ?? null };
         return store.addScenarioCandidate(asset.id, transcript?.id ?? null, value.body).id;
       }, () => ['FFmpeg', ...(job.mode === 'Fast' ? [] : [config.python ? config.ocrModel : undefined, config.visionModel])]);
+      if (typeof screen !== 'string') {
+        if (screen.transcriptId !== (transcript?.id ?? null)) throw new Problem(409, '文字起こしが更新されました。KT を再抽出してください。');
+        ktScreen = screen.body;
+      }
     }
     if (prepared && !screenScope && (job.scope === 'all' || job.scope === 'visual')) {
       const value = await stage('visual', '根拠画像とクリップを抽出', 58,
-        () => buildEvidence(config, asset, prepared, original, selected, job.mode, directory, prefix, signal, notices,
-          job.section, store.evidence(asset.id), humanQueries(store, asset.id, transcript?.id ?? null), redactor),
+        async () => {
+          const frames = await sampleFrames(config, original, asset.info, signal);
+          if (asset.capture === 'camera') plan = cameraScenes(frames, asset.info.durationUs, config);
+          return buildEvidence(config, asset, prepared, original, selected, job.mode, directory, prefix, signal, notices,
+            job.section, sourceImages(), humanQueries(store, asset.id, transcript?.id ?? null), redactor, frames);
+        },
         (value) => {
           for (const entry of value.evidence) store.addEvidence(entry);
           if (value.keyframes) store.setKeyframes(asset.id, value.keyframes);
@@ -797,9 +884,47 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
       observations = value.observations;
     }
 
-    if (job.scope === 'all' || job.scope === 'knowledge') {
+    const lectureModel = prepared && asset.info.video && (screenScope ||
+      ['all', 'visual', 'scenes', 'lectures', 'audio', 'alignment'].includes(job.scope)) ? await ktModelConfig(config) : null;
+    const canAnnotate = lectureModel && hasTextModel(lectureModel);
+    if (prepared && asset.info.video && (screenScope || ['all', 'visual', 'scenes'].includes(job.scope))) {
+      const standalone = job.scope === 'scenes';
+      const saveScenes = () => stage('scenes', '場面と画面遷移を抽出', standalone ? 15 : 63, async () => {
+        // 前工程と同じ解析フレームを使う。再試行時や場面だけの更新時には原本から再取得する。
+        const current = store.asset(asset.id);
+        if (current.capture !== asset.capture || JSON.stringify(current.screen.roi) !== JSON.stringify(asset.screen.roi)) {
+          throw new Problem(409, '共有範囲が変更されました。場面を再抽出してください。');
+        }
+        const source = plan ?? (asset.capture === 'screen'
+          ? screenScenes(await sampleScreen(config, original, asset.info, asset.screen, signal))
+          : cameraScenes(await sampleFrames(config, original, asset.info, signal), asset.info.durationUs, config));
+        const stored = store.scenarios(asset.id).flatMap(s => s.draft.body.steps).filter(s => s.value?.kind === 'secret');
+        const steps = [...(detected?.steps ?? ktScreen?.steps ?? []), ...stored];
+        const masker = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+        return captureScenes({ config, asset: current, original, directory, prefix, plan: source, steps,
+          existing: store.evidence(asset.id), section: job.section, signal, redactor: masker,
+          progress: (done, total) => store.progress(job, '場面を WebP で保存　' + done + ' / ' + total,
+            Math.floor((standalone ? 15 : 63) + done / total * (standalone ? canAnnotate ? 48 : 82 : 18))) });
+      }, images => {
+        const current = store.asset(asset.id);
+        if (current.capture !== asset.capture || JSON.stringify(current.screen.roi) !== JSON.stringify(asset.screen.roi)) {
+          throw new Problem(409, '共有範囲が変更されました。場面を再抽出してください。');
+        }
+        return store.saveScenes(asset.id, images, job.section);
+      }, () => ['FFmpeg', 'WebP']);
+      if (standalone) await saveScenes();
+      else {
+        try { await saveScenes(); } catch (error) {
+          signal.throwIfAborted();
+          notices.push('場面の WebP 保存に失敗しました。場面だけ再抽出できます。' + messageOf(error));
+        }
+      }
+    }
+
+    if (kt || job.scope === 'all' || job.scope === 'knowledge') {
       const groupImages = new Map(groups.filter((group) => group.segmentId).map((group) => [group.segmentId!, group.evidenceIds]));
-      await stage('knowledge', 'レビュー候補を保存', 84, async () => {
+      const model = kt ? await ktModelConfig(config) : config;
+      const knowledgeIds = await stage('knowledge', kt ? '発話と画面から KT を抽出' : 'レビュー候補を保存', 84, async () => {
         // 解析の途中で登録された秘密情報も、送信の判定と出力の伏字に使う
         redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map((secret) => secret.name));
         const speech = redactor.segments(selected).segments;
@@ -816,15 +941,35 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           ...keyframeObservations(describable ? keyframes : keyframes.map(({ description: _description, ...keyframe }) => keyframe))
             .map((hint) => ({ ...hint, text: redactor.text(hint.text) })),
         ];
-        const images = await knowledgeImages(config, store, current, keyframes, redactor, directory, prefix, job.id, signal, notices);
+        const images = await knowledgeImages(config, store, current, keyframes, redactor, directory, prefix, job.id, signal, notices, ktScreen);
         const generated = await optional(notices, '構造化知識の生成', signal, async () => {
-          const result = await generateKnowledge(config, speech, hints,
-            (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal, 'grounded', images);
+          const result = await generateKnowledge(model, speech, hints,
+            (origin, kind) => store.allowProvider(asset.projectId, origin, kind), signal, 'grounded', images,
+            redactor.json(store.projectContext(asset.projectId)), kt);
           notices.push(...result.notices);
+          if (kt && result.bodies?.length) {
+            const chapters = uncitedChapters(speech, redactor.json(keyframes), asset.info.durationUs, result.bodies);
+            if (chapters.length) notices.push('引用のない時間帯 ' + chapters.length + ' 件を、時刻付きの発話と画面で補いました。');
+            return [...result.bodies, ...chapters];
+          }
           return result.bodies;
         });
+        if (kt && !generated?.length) {
+          notices.push('知識生成モデルの結果がないため、発話と画面を時間帯ごとにまとめました。判断の内容を質問で補ってください。');
+          return { bodies: ktChapters(speech, redactor.json(keyframes), asset.info.durationUs), generated: false };
+        }
         if (!generated?.length && selected.length) {
           notices.push('確認できる発話を引用したレビュー候補を作成しました。');
+        }
+        if (kt && generated?.length) {
+          // 発話だけを引用した候補にも近接画像を添える。対応する場面が遠ければ補わない。
+          const cited = new Set(generated.flatMap(body => body.claims.flatMap(c => c.segmentIds)));
+          for (const line of speech) {
+            if (!cited.has(line.id) || groupImages.get(line.id)?.length) continue;
+            const distance = (f: Keyframe) => Math.max(0, line.startUs - f.timeUs, f.timeUs - line.endUs);
+            const frame = keyframes.reduce<Keyframe | undefined>((prev, f) => !prev || distance(f) < distance(prev) ? f : prev, undefined);
+            if (frame && distance(frame) <= 5e6) groupImages.set(line.id, [frame.evidenceId]);
+          }
         }
         // 引用した場面画像を先に、発話の候補群の画像を後に並べる。モデルの出力は保存前に伏字を通す。
         let bodies: KnowledgeBody[] = generated?.length ? generated.map((body) => redactor.json({
@@ -836,14 +981,60 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
         if (!bodies.length && !selected.length) {
           bodies = groups.filter((g) => g.evidenceIds.length).slice(0, 12).map((g) => ({
             kind: '未解決質問', title: g.label, conditions: '',
-            claims: [{ text: 'この映像区間で確認すべき設備の状態や操作を記録してください。', source: '未確認',
+            claims: [{ text: 'この場面で注目することや、判断の手がかりを記録してください。', source: '未確認',
               segmentIds: [], evidenceIds: g.evidenceIds.slice(0, 2) }],
-            questions: ['映像の変化はどの操作や設備の状態に対応しますか？'], related: [],
+            questions: ['ここで学ぶ人に何を見てほしいですか？'], related: [],
           }));
         }
         return { bodies, generated: !!generated?.length };
       }, (value) => value.bodies.map((candidate) => store.addCandidate(asset.id, transcript?.id ?? null, candidate).id),
-      (value) => [value.generated ? config.llmModel || config.knowledgeModel : '発話・観測の引用']);
+      (value) => [value.generated ? model.llmModel || model.knowledgeModel : '発話・観測の引用']);
+      if (ktScreen) {
+        const screen = ktScreen;
+        await stage('kt', '質問と Playwright の下書きを作成', 95, async () => {
+          const ids = new Set(knowledgeIds);
+          const items = store.items(asset.id).filter(item => item.draft.transcriptId === (transcript?.id ?? null)
+            && (ids.has(item.id) || item.origin === 'human'));
+          const first = asset.screen.navigation?.find(entry => entry.atUs === 0)?.url;
+          return redactor.json(ktScenario({
+            project: store.projectContext(asset.projectId), durationUs: asset.info.durationUs,
+            items, evidence: store.evidence(asset.id), segments: selected, screen,
+            startUrl: first && redactor.text(first) === first ? first : undefined,
+          }));
+        }, body => {
+          if (store.asset(asset.id).transcriptId !== (transcript?.id ?? null)) {
+            throw new Problem(409, '解析中に文字起こしが更新されました。採用中の版から KT を再抽出してください。');
+          }
+          return store.addScenarioCandidate(asset.id, transcript?.id ?? null, body).id;
+        }, () => ['Playwright']);
+      }
+    }
+    const onlyLectures = job.scope === 'lectures';
+    if (onlyLectures && !canAnnotate) throw new Problem(422, 'レクチャーの自動注釈には言語モデルの設定が必要です。');
+    if (lectureModel && canAnnotate && !store.lectures(asset.id).length) {
+      const { key, images, asset: current } = store.lectureSource(asset.id);
+      const start = onlyLectures ? 12 : kt || job.scope === 'all' ? 96 : job.scope === 'scenes' ? 64 : 83;
+      if (onlyLectures || images.length) {
+        try {
+          await stage('lectures', '発話と画面をレクチャーポイントに整理', start, async () => {
+            redactor = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+            const drafts = await generateLectures(lectureModel, {
+              segments: store.transcript(asset.id, current.transcriptId)?.segments ?? [], evidence: store.evidence(asset.id),
+              knowledge: store.items(asset.id).filter(i => i.draft.transcriptId === current.transcriptId),
+              durationUs: current.info.durationUs, directory, redactor, signal,
+              authorize: (origin, kind) => store.allowProvider(asset.projectId, origin, kind),
+              progress: (done, total) => store.progress(job, 'レクチャーに注釈を作成　' + done + ' / ' + total,
+                Math.floor(start + (99 - start) * done / total)),
+            });
+            const latest = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+            return drafts.map(point => ({ ...point, title: latest.text(point.title), note: latest.text(point.note) }));
+          }, points => store.saveLectures(asset.id, key, points), () => [lectureModel.llmModel || lectureModel.knowledgeModel]);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (onlyLectures) throw error;
+          notices.push('レクチャーの自動注釈を作成できませんでした。' + messageOf(error));
+        }
+      }
     }
     signal.throwIfAborted();
     store.finish(job, 'succeeded', null, [...new Set(notices.map((notice) => redactor.text(notice)))]);
@@ -861,12 +1052,16 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
  * 検証ジョブを追加する。秘密情報は parameters に含められない。画面表示の検証はローカル構成でだけ使える。
  */
 export async function enqueueVerify(config: Config, store: Store, vault: Vault, actor: string, scenarioId: string, input: {
-  revision?: string; parameters: Record<string, string>; headed: boolean; allowDestructive: boolean; mode?: Mode;
+  revision?: string; parameters: Record<string, string>; headed: boolean; allowDestructive: boolean; mode?: Mode; browser?: 'brave';
 }): Promise<Job> {
   const { item, asset } = store.scenarioFor(scenarioId, actor, 'editor');
-  if (input.allowDestructive) store.access(asset.projectId, actor, 'owner');
+  const brave = input.browser === 'brave';
+  if (input.allowDestructive || brave) store.access(asset.projectId, actor, 'owner');
+  if (brave) requireLocalBrave(config, input.allowDestructive);
   if (input.headed && config.tokens.size) throw new Problem(422, '画面を表示した検証は、ローカルで起動した環境でだけ実行できます。');
   const revision = store.scenarioRevisionOf(item.id, input.revision || item.draftId);
+  const blocked = ktBlocker(revision.body);
+  if (blocked) throw new Problem(422, blocked);
   const infos = store.secretInfos(asset.projectId).map((secret) => secret.name);
   const secrets = new Set([...infos, ...revision.body.secrets,
     ...revision.body.parameters.filter((parameter) => parameter.kind === 'sensitive').map((parameter) => parameter.name)]);
@@ -877,10 +1072,13 @@ export async function enqueueVerify(config: Config, store: Store, vault: Vault, 
   if (redactor.containsValue(input.parameters).length) {
     throw new Problem(422, 'パラメータに登録済みの秘密情報の値が含まれています。秘密情報は保管庫から読み込まれます。');
   }
-  if (!store.allowedVerifyOrigins(asset.projectId, revision.body).length) {
+  const allowed = store.allowedVerifyOrigins(asset.projectId, revision.body);
+  if (!allowed.length) {
     throw new Problem(422, '検証を許可された接続先がありません。プロジェクトの検証用接続先に、シナリオの接続先を登録してください。');
   }
+  if (brave) bravePlan(revision.body, input.parameters, allowed);
   return store.enqueue(asset.id, input.mode || 'Fast', 'verify', null, {
+    ...(brave ? { browser: 'brave' as const } : {}),
     scenarioId: item.id, revisionId: revision.id, parameters: input.parameters,
     headed: input.headed, allowDestructive: input.allowDestructive,
   });

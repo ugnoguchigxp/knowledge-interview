@@ -2,9 +2,10 @@
 window.designScreens = [
   {
     domain: 'プロジェクトと素材', key: 'projects', title: 'プロジェクト',
-    purpose: '代表画像と要確認件数から、作業を再開するプロジェクトを選びます。絞り込みには設備名・工程・タグを使います。',
+    purpose: '設備保全を扱う組織の一覧例です。「新規プロジェクト」から、教える題材を自由に入力する試作へ移れます。新しい案では題材・学ぶ人・タグなどで絞り込みます。',
     related: ["library","review","search"],
     links: [
+      ["teaching",1254,103,301,63],
       ["library",24,298,505,267],
       ["review",410,572,120,50],
     ],
@@ -52,8 +53,8 @@ window.designScreens = [
     ],
   },
   {
-    domain: '映像編集と撮影', key: 'timeline', title: '動画編集',
-    purpose: '編集版の30秒地点が、原本の2分14秒に対応します。右の「Context抽出」から、その場面を根拠に何を読み取るか指定します。',
+    domain: '動画編集', key: 'timeline', title: '動画編集',
+    purpose: '複数トラックを使う将来の案です。編集版の30秒地点から原本の2分14秒に戻れます。最初の版は「新規作成・動画編集を試す」で、1本の動画のカットや並べ替えを試せます。',
     related: ["scope","evidence","transcript","library"],
     links: [
       ["library",5,2,56,46],
@@ -65,7 +66,7 @@ window.designScreens = [
     ],
   },
   {
-    domain: '映像編集と撮影', key: 'capture', title: 'スクリーンショット',
+    domain: '撮影と根拠画像', key: 'capture', title: 'スクリーンショット',
     purpose: '共有するウィンドウと撮影範囲を指定します。タイマーやカーソルの有無を設定し、撮影後に保存範囲を見直します。',
     related: ["mask","evidence","library"],
     links: [
@@ -74,7 +75,7 @@ window.designScreens = [
     ],
   },
   {
-    domain: '映像編集と撮影', key: 'mask', title: 'マスクと保存確認',
+    domain: '撮影と根拠画像', key: 'mask', title: 'マスクと保存確認',
     purpose: '設置場所を伏せ、操作対象の「詳細」を枠で示します。画面撮影では、マスクを適用した画像だけを保存する案です。',
     related: ["scenario","capture"],
     links: [
@@ -83,7 +84,7 @@ window.designScreens = [
     ],
   },
   {
-    domain: '映像編集と撮影', key: 'evidence', title: 'コマ選択と根拠候補',
+    domain: '撮影と根拠画像', key: 'evidence', title: 'コマ選択と根拠候補',
     purpose: '全景・指差し・拡大を比較し、前後のコマから1枚を選びます。動画の原本を残し、注釈と原本時刻を根拠に添えます。',
     related: ["scope","capture","transcript"],
     links: [

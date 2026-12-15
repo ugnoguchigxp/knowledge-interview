@@ -5,7 +5,11 @@
  */
 import { mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type FrameLocator, type Locator, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Locator } from 'playwright';
+import { locatorFor } from './locator.js';
+import { resultCheck } from './result-check.js';
+export { locatorFor } from './locator.js';
+import { ktBlocker } from './kt.js';
 import { Problem, providerEndpoint, type Config } from './config.js';
 import type {
   Expectation, ProviderKind, ScenarioBody, Step, StepRunResult, StepValue, Target, TargetCore, TextValue,
@@ -92,27 +96,6 @@ async function recordedAspect(path: string | undefined): Promise<number | null> 
 }
 
 // ---------------------------------------------------------------- 要素の指定
-
-type Root = Page | Locator | FrameLocator;
-type Role = Parameters<Page['getByRole']>[0];
-
-function core(root: Root, t: TargetCore): Locator {
-  const r = root as Page;
-  if (t.role) return r.getByRole(t.role as Role, t.name ? { name: t.name, exact: t.exact ?? true } : undefined);
-  if (t.label) return r.getByLabel(t.label, { exact: t.exact ?? true });
-  if (t.placeholder) return r.getByPlaceholder(t.placeholder, { exact: t.exact ?? true });
-  if (t.text) return r.getByText(t.text, { exact: t.exact ?? false });
-  if (t.testId) return r.getByTestId(t.testId);
-  throw new Error('要素の指定が空です');
-}
-
-/** 要素の指定からロケーターを作る（コード生成と同じ規則）。 */
-export function locatorFor(page: Page, target: Target): Locator {
-  let root: Root = page;
-  if (target.frame) root = page.frameLocator('iframe[title="' + target.frame.replace(/[\\"]/g, '\\$&') + '"]');
-  for (const entry of target.within ?? []) root = core(root, entry);
-  return core(root, target);
-}
 
 const without = <T extends object>(value: T, ...keys: string[]) =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key))) as T;
@@ -293,6 +276,8 @@ const lowMatch = 0.3;
 
 export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> {
   const { body, config, redactor, signal } = input;
+  const reason = ktBlocker(body);
+  if (reason) throw new Problem(422, reason);
   const timeout = input.timeoutMs ?? 10_000;
   const results: VerifyOutput['results'] = [];
   const questions: string[] = [];
@@ -406,6 +391,30 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       };
       const label = expectation.target ? describeTarget(expectation.target) : '';
       switch (expectation.kind) {
+        case 'result': {
+          const { empty, text } = resultCheck(expectation, textOf);
+          const found = empty ? page.getByText(text, { exact: true }) : need().getByText(text, { exact: true }).first();
+          await found.waitFor({ state: 'visible', timeout: waitMs }).catch(() => {
+            throw new Error(empty ? '0件の表示を確認できませんでした。' : '結果の中に指定した値を確認できませんでした。');
+          });
+          return;
+        }
+        case 'checked': case 'unchecked': case 'value': case 'selected': {
+          const field = need();
+          const kind = expectation.kind;
+          const want = kind === 'checked' || kind === 'unchecked' ? kind === 'checked' : textOf(expectation.text);
+          const ok = await poll(async () => {
+            if (await field.count() !== 1) return false;
+            if (kind === 'value') return await field.inputValue() === want;
+            if (kind === 'selected') {
+              const option = field.locator('option:checked');
+              return await option.count() === 1 && await option.evaluate(o => (o as HTMLOptionElement).label) === want;
+            }
+            return await field.isChecked() === want;
+          }, waitMs);
+          if (!ok) throw new Error('「' + label + '」の入力値または選択状態が期待と一致しません。');
+          return;
+        }
         case 'visible':
         case 'hidden': {
           const state = expectation.kind === 'visible' ? 'visible' : 'hidden';
@@ -692,10 +701,10 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
     let stopped = false;
     for (const [index, step] of body.steps.entries()) {
       signal.throwIfAborted();
-      if (stopped) {
+      if (stopped || step.review?.state === 'excluded') {
         const skipped: StepRunResult & { screenshot: string | null } = {
           stepId: step.id, state: 'skipped', beforeMatch: null, afterMatch: null, used: null, repair: null,
-          message: '前のステップが失敗したため実行しませんでした。', evidenceId: null, elapsedMs: 0, screenshot: null,
+          message: stopped ? '前のステップが失敗したため実行しませんでした。' : 'KT で実行対象から外した場面です。', evidenceId: null, elapsedMs: 0, screenshot: null,
         };
         results.push(skipped);
         input.onStep?.(skipped);
@@ -715,7 +724,7 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       let screenshot: string | null = null;
       const file = 'step-' + String(index + 1).padStart(3, '0') + '-' + step.id.replace(/[^\w.-]/g, '_') + '.png';
       try {
-        if (index === 0 && step.action !== 'navigate') {
+        if (index === 0 && step.action !== 'navigate' && !(step.review?.kind === 'start' && step.action === 'human')) {
           const start = baseUrl();
           if (!start) throw new Error('baseUrl を解決できません。');
           await page.goto(start);

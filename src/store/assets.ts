@@ -75,13 +75,17 @@ export class Assets extends Domain {
   deleteAsset(id: string, actor: string) {
     return this.write(() => {
       const asset = this.assetFor(id, actor, 'owner');
-      this.removeAsset(asset.id, asset.projectId, actor);
-      return asset;
+      const renderIds = this.removeAsset(asset.id, asset.projectId, actor);
+      return { ...asset, renderIds };
     });
   }
   private removeAsset(id: string, project: string, actor: string) {
-    this.exec("UPDATE assets SET deleted_at=?, name='', path='', sha256='', size=0, info='{}', prepared='null', transcript_id=NULL,groups='[]',screen='{\"roi\":null}' WHERE id=?", now(), id);
-    this.exec("UPDATE jobs SET state='cancelled',stage='削除',cancel_requested=1,token=NULL,lease_until=NULL,notices='[]',error=NULL,updated_at=? WHERE asset_id=?", now(), id);
+    const time = now();
+    this.exec(`UPDATE assets SET deleted_at=?,name='',path='',sha256='',size=0,info='{}',prepared='null',transcript_id=NULL,
+      groups='[]',capture='camera',screen='{"roi":null}',keyframes='[]',keyframe_exclusions='[]' WHERE id=?`, time, id);
+    // 実行中の Worker が中止を確認できるようにし、検証の入力値や解析区間は残さない。
+    this.exec(`UPDATE jobs SET state='cancelled',stage='削除',cancel_requested=1,token=NULL,lease_until=NULL,
+      target=NULL,section=NULL,progress=0,notices='[]',error=NULL,updated_at=? WHERE asset_id=?`, time, id);
     this.exec('DELETE FROM steps WHERE job_id IN (SELECT id FROM jobs WHERE asset_id=?)', id);
     this.exec('DELETE FROM stage_runs WHERE job_id IN (SELECT id FROM jobs WHERE asset_id=?)', id);
     this.exec('DELETE FROM job_events WHERE asset_id=?', id);
@@ -90,14 +94,16 @@ export class Assets extends Domain {
     this.exec('DELETE FROM scenario_runs WHERE scenario_id IN (SELECT id FROM scenarios WHERE asset_id=?)', id);
     this.exec('DELETE FROM scenario_revisions WHERE scenario_id IN (SELECT id FROM scenarios WHERE asset_id=?)', id);
     this.exec('DELETE FROM scenarios WHERE asset_id=?', id);
-    for (const table of ['items', 'transcripts', 'evidence', 'candidate_reviews', 'layouts', 'document_settings']) {
+    for (const table of ['lecture_sets', 'video_approvals', 'video_edits', 'items', 'transcripts', 'evidence', 'candidate_reviews', 'layouts', 'document_settings']) {
       this.exec('DELETE FROM ' + table + ' WHERE asset_id=?', id);
     }
     this.exec('DELETE FROM speaker_links WHERE asset_id=?', id);
     this.s.people.removeProfilesFrom(id);
-    this.s.cascade.removePresentationsFrom(id);
+    const renderIds = this.s.cascade.removePresentationsFrom(id);
     this.exec('INSERT OR IGNORE INTO purge_queue VALUES (?)', id);
+    this.exec('UPDATE projects SET updated_at=? WHERE id=?', time, project);
     this.audit(project, actor, 'asset.delete', id);
+    return renderIds;
   }
   pendingPurge(): string[] {
     return this.all('SELECT asset_id FROM purge_queue').map((row) => row.asset_id);

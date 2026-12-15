@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import type { Role } from '../../src/contracts.js';
+import { providerKinds, type ProviderKind, type Role } from '../../src/contracts.js';
 import { SecretsSettings } from './secrets-settings.js';
 import { projectUrl, request, send, useRemote, type Capabilities, type Run, type Term } from './client.js';
 
@@ -49,12 +49,16 @@ export function Dictionary({ id, run, organization }: { id: string; run: Run; or
       {organization && <label className="inline-label">範囲 <select aria-label="辞書の範囲" value={scope}
         onChange={(event) => setScope(event.target.value as typeof scope)}><option value="project">プロジェクト</option>
         <option value="organization">組織共通</option></select></label>}</div>
-    <p className="muted">設備名や型番を登録します。承認済みの表記を文字起こしの手がかりに使います。</p>
+    <p className="muted">固有名詞や専門用語、よく使う表現を登録します。承認済みの表記を文字起こしの手がかりに使います。</p>
     <DictionaryRows key={path} path={path} run={run} />
   </section>;
 }
 
-function DictionaryRows({ path, run }: { path: string; run: Run }) {
+export function DictionaryRows({ path, run, apply, llm, blocked, approve }: {
+  path: string; run: Run; apply?: (scope: 'correction' | 'dictionary') => Promise<void>;
+  llm?: boolean; blocked?: boolean; approve?: boolean;
+}) {
+  const [saving, setSaving] = useState(false);
   const initial = useRemote<Term[]>(path);
   const [terms, setTerms] = useState<Term[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -65,12 +69,22 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
     setTerms((value) => value.map((entry, position) => position === index ? { ...entry, ...term } : entry));
     setDirty(true);
   };
-  return <form className="stack" onSubmit={(event) => {
-    event.preventDefault();
+  function save(scope?: 'correction' | 'dictionary') {
+    if (saving || !initial?.value) return;
+    setSaving(true);
     void run(async () => {
-      await send(path, 'PUT', { terms });
-      setDirty(false);
-    }, '用語辞書を保存しました。');
+      if (dirty) {
+        await send(path, 'PUT', { terms });
+        setDirty(false);
+      }
+      if (scope) await apply?.(scope);
+    }, scope ? '保存済みの辞書で補正案を作成します。' : '用語辞書を保存しました。').finally(() => setSaving(false));
+  }
+  return <form className="stack" onSubmit={event => {
+    event.preventDefault();
+    const button = (event.nativeEvent as SubmitEvent).submitter;
+    const scope = button?.getAttribute('value');
+    save(scope === 'dictionary' || scope === 'correction' ? scope : undefined);
   }}>
     {initial?.error && <p role="alert">{initial.error}</p>}
     {initial?.value && <>
@@ -81,7 +95,7 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
         void run(async () => {
           if (file.size > 1_000_000) throw new Error('辞書ファイルのサイズを1 MB未満にしてください。');
           const incoming = parseTerms(await file.text(), /\.json$/i.test(file.name));
-          setTerms((values) => [...new Map([...values, ...incoming].map((term) => [term.spelling, term])).values()]);
+          setTerms((values) => [...new Map([...values, ...incoming].map(term => [term.spelling + '\0' + term.alias, term])).values()]);
           setDirty(true);
         });
       }} /><small>CSV列は spelling, alias, reading, approved の順です。</small></label>
@@ -89,22 +103,31 @@ function DictionaryRows({ path, run }: { path: string; run: Run }) {
         {terms.map((term, index) =>
           // biome-ignore lint/suspicious/noArrayIndexKey: 用語の行は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
           <div className="term-row" key={index}>
-          <label>表記<input value={term.spelling} onChange={(event) => patch(index, { spelling: event.target.value })} required maxLength={150} /></label>
-          <label>別表記<input value={term.alias} onChange={(event) => patch(index, { alias: event.target.value })} maxLength={150} /></label>
+          <label>{apply ? '正式表記' : '表記'}<input value={term.spelling} onChange={(event) => patch(index, { spelling: event.target.value })} required maxLength={150} /></label>
+          <label>{apply ? '別名・誤認識' : '別表記'}<input value={term.alias} onChange={(event) => patch(index, { alias: event.target.value })} maxLength={150} /></label>
           <label>読み<input value={term.reading} onChange={(event) => patch(index, { reading: event.target.value })} maxLength={150} /></label>
-          <label className="check"><input type="checkbox" checked={term.approved} onChange={(event) => patch(index, { approved: event.target.checked })} />承認済み</label>
+          <label className="check"><input type="checkbox" checked={term.approved} disabled={approve === false} onChange={(event) => patch(index, { approved: event.target.checked })} />承認済み</label>
           <button type="button" aria-label={'用語 ' + (index + 1) + ' を削除'}
             onClick={() => { setTerms((value) => value.filter((_term, row) => row !== index)); setDirty(true); }}>削除</button>
         </div>)}
       </div>
       <div className="tools"><button type="button" onClick={() => {
-        setTerms((value) => [...value, { spelling: '', alias: '', reading: '', approved: false }]);
+        setTerms((value) => [...value, { spelling: '', alias: '', reading: '', approved: !!approve }]);
         setDirty(true);
-      }}>用語を追加</button><button type="submit" className="primary" disabled={!dirty}>辞書を保存</button>
+      }}>用語を追加</button><button type="submit" className={apply ? '' : 'primary'} disabled={!dirty || saving}>辞書を保存</button>
+        {apply && <button type="submit" value="dictionary" disabled={blocked || saving}>
+          {dirty ? '保存して辞書だけで名寄せ' : '辞書だけで名寄せ'}</button>}
+        {apply && llm && <button type="submit" value="correction" className="primary" disabled={blocked || saving}>
+          {dirty ? '辞書を保存して再補正' : '辞書とLLMで再補正'}</button>}
         {dirty && <span role="status" className="muted">未保存</span>}</div>
     </>}
   </form>;
 }
+
+const providerLabel: Record<ProviderKind, string> = {
+  audio: '音声', transcript: '文字起こし', screen: '画面の項目名', narration: '語りの文（合成音声）',
+  frame: '実写の静止画（人物の顔が映ります）', 'screen-image': '画面録画の画像', 'live-screen': '検証用ブラウザの画像（ログイン後を含む）',
+};
 
 export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
   id: string; capabilities?: Capabilities; run: Run; role?: Role;
@@ -112,7 +135,7 @@ export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
   const [version, setVersion] = useState(0);
   const endpoint = projectUrl(id);
   const members = useRemote<{ actor: string; role: Role }[]>(endpoint + '/members', version);
-  const permissions = useRemote<{ origin: string; kind: 'audio' | 'transcript' | 'screen' | 'narration' | 'frame' | 'screen-image'; allow: boolean }[]>(endpoint + '/provider-permissions', version);
+  const permissions = useRemote<{ origin: string; kind: ProviderKind; allow: boolean }[]>(endpoint + '/provider-permissions', version);
   return <div className="stack">
     <section className="panel">
       <h2>プロジェクトのメンバー</h2>
@@ -136,8 +159,7 @@ export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
     {!!capabilities?.origins?.length && <section className="panel">
       <h2>外部Providerへの送信許可</h2>
       <ul>{permissions?.value?.map((permission) => <li key={permission.origin + permission.kind}>
-        {permission.origin} · {({ audio: '音声', transcript: '文字起こし', screen: '画面', narration: '語りの文（合成音声）',
-          frame: '実写の静止画（人物の顔が映ります）', 'screen-image': '画面録画の画像' } as const)[permission.kind]} · {permission.allow ? '許可' : '拒否'}
+        {permission.origin} · {providerLabel[permission.kind]} · {permission.allow ? '許可' : '拒否'}
       </li>)}</ul>
       <form className="search-form" onSubmit={(event) => {
         event.preventDefault();
@@ -150,8 +172,7 @@ export function ProjectSettings({ id, capabilities, run, role = 'owner' }: {
         }, '送信許可を保存しました。');
       }}>
         <label>送信先<select name="origin">{capabilities.origins.map((origin) => <option key={origin}>{origin}</option>)}</select></label>
-        <label>データ種別<select name="kind"><option value="audio">音声</option><option value="transcript">文字起こし</option><option value="narration">語りの文（合成音声）</option>
-          <option value="frame">実写の静止画（人物の顔が映ります）</option><option value="screen-image">画面録画の画像</option></select></label>
+        <label>データ種別<select name="kind">{providerKinds.map(kind => <option key={kind} value={kind}>{providerLabel[kind]}</option>)}</select></label>
         <label>判断<select name="allow"><option value="false">拒否する</option><option value="true">許可する</option></select></label>
         <button type="submit" className="primary">設定を保存</button>
       </form>

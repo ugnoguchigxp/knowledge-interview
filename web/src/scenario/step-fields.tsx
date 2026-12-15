@@ -1,3 +1,4 @@
+import { setStepValue } from '../../../src/scenario-parameters.js';
 import { useState } from 'react';
 import { stepActions, stepSources } from '../../../src/contracts.js';
 import type { Segment } from '../../../src/contracts.js';
@@ -52,7 +53,7 @@ export function StepFields({ step, label, onChange, detail, segments, secrets, p
     {step.action === 'press' && <label>キー<input value={step.key ?? ''} pattern="[A-Za-z0-9+_ ]+" maxLength={40} required
       placeholder="Enter、Control+S" onChange={(event) => patch({ key: event.target.value })} /></label>}
     {valueActions.includes(step.action) && <ValueEditor step={step} label={label} paramNames={paramNames} secrets={secrets}
-      onChange={(value) => patch({ value })} />}
+      onChange={(value) => onChange(setStepValue(step, value))} />}
     <ExpectationList label={label + ' の期待状態'} list={step.expect} paramNames={paramNames} onChange={(expect) => patch({ expect })} />
     <div className="stack">
       <label className="check"><input type="checkbox" checked={!!step.when} onChange={(event) => {

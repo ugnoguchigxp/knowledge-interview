@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { installedJapaneseAsr } from './japanese-asr.js';
 
 export class Problem extends Error {
   readonly statusCode: number;
@@ -22,7 +23,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
   const dataDir = resolve(env.KI_DATA_DIR || '.ki');
   const maxUploadBytes = Number(env.KI_MAX_UPLOAD_BYTES || 8 * 1024 ** 3);
   const maxDurationUs = Math.round(Number(env.KI_MAX_DURATION_SECONDS || 3600) * 1e6);
-  const port = Number(env.KI_PORT || 4318);
+  const port = Number(env.KI_PORT || 4518);
   if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes < 1 ||
       !Number.isSafeInteger(maxDurationUs) || maxDurationUs < 1 ||
       !Number.isInteger(port) || port < 0 || port > 65535) {
@@ -68,6 +69,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     dataDir, host, port, maxUploadBytes, maxDurationUs, tokens, permitted,
     organizationAdmins: new Set(tokens.size ? (env.KI_ORGANIZATION_ADMINS || '').split(',').map((name) => name.trim()).filter(Boolean) : ['local']),
     asrUrl: env.KI_ASR_URL,
+    japaneseAsr: installedJapaneseAsr(dataDir, env),
+    localCorrection: env.KI_TRANSCRIPT_CORRECTION !== '0',
     asrModel: env.KI_ASR_MODEL || 'qwen3-asr-1.7b',
     whisperBin: env.KI_WHISPER_BIN || resolve(dataDir, 'models/whisper-cli'),
     whisperModel: env.KI_WHISPER_MODEL || resolve(dataDir, 'models/ggml-small-q5_1.bin'),
@@ -98,6 +101,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     keyframeMax: positive(env.KI_KEYFRAME_MAX, 240, 'KI_KEYFRAME_MAX'),
     knowledgeModel: env.KI_KNOWLEDGE_MODEL,
     knowledgeMlx: env.KI_KNOWLEDGE_RUNTIME === 'mlx',
+    /** 画面録画の KT と動画のレクチャー注釈に、セットアップ済みの端末内モデルを利用できる。 */
+    ktLocal: env.KI_KT_LOCAL_MODEL !== '0',
     providerKey: env.KI_PROVIDER_KEY,
     /** 秘密情報の保管庫。keyring=OSの資格情報ストア、file=暗号化ファイル、env=KI_SECRET_<NAME>のみ、memory=試験用 */
     vault: vault as 'keyring' | 'file' | 'env' | 'memory',
@@ -106,6 +111,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     secureCookie: env.KI_SECURE_COOKIE === '1' || env.KI_SECURE_COOKIE === 'true',
     ffmpeg: env.KI_FFMPEG || 'ffmpeg',
     ffprobe: env.KI_FFPROBE || 'ffprobe',
+    brave: env.KI_BRAVE_EXECUTABLE || (process.platform === 'darwin'
+      ? '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser' : undefined),
     chromium: env.KI_CHROMIUM || (process.platform === 'darwin'
       ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : undefined),
     /** 解説動画の描画に使う chrome-headless-shell。未指定ならPlaywrightの導入済みのものを探す。 */

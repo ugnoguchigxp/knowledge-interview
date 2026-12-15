@@ -38,25 +38,41 @@ export class Jobs extends Domain {
     this.exec(`DELETE FROM job_events WHERE asset_id=? AND id<(
       SELECT id FROM job_events WHERE asset_id=? ORDER BY id DESC LIMIT 1 OFFSET 120)`, asset, asset);
   }
+  private checkBrave(target: VerifyTarget | null) {
+    if (target?.browser === 'brave' && this.one(
+      "SELECT 1 FROM jobs WHERE scope='verify' AND state IN ('queued','running') AND json_extract(target, '$.browser')='brave'")) {
+      throw new Problem(409, '別の Brave 検証が進行中です。完了後に実行してください。');
+    }
+  }
   enqueue(asset: string, mode: Mode, scope: JobScope, section: Job['section'], target: VerifyTarget | null = null): Job {
     return this.write(() => {
       const input = this.s.assets.asset(asset);
       if ((scope === 'verify') !== !!target) throw new Problem(400, '検証ジョブには対象の操作手順が必要です。');
-      if (scope === 'screen' && (input.capture !== 'screen' || !input.info.video)) {
+      if ((scope === 'screen' || scope === 'kt') && (input.capture !== 'screen' || !input.info.video)) {
         throw new Problem(422, '画面操作の解析は、映像のある画面録画の素材で実行できます。素材の種別を画面録画にしてください。');
       }
+      const correction = scope === 'correction' || scope === 'dictionary';
+      if (correction && (section || !this.s.transcripts.transcript(asset, input.transcriptId)?.segments.length)) {
+        throw new Problem(422, '補正には採用中の文字起こし全体が必要です。');
+      }
+      if (scope === 'scenes' && !input.info.video) throw new Problem(422, '場面の抽出には映像が必要です。');
+      if (scope === 'lectures' && (!input.info.video || section)) throw new Problem(422, 'レクチャーは動画全体から作成します。');
+      if (section && scope === 'kt') throw new Problem(400, 'KT の抽出は録画全体を対象にします。');
       if (section && (section.startUs < 0 || section.endUs > input.info.durationUs || section.endUs <= section.startUs)) {
         throw new Problem(400, '対象区間が原本の範囲にありません。');
       }
       const active = this.one("SELECT * FROM jobs WHERE asset_id=? AND state IN ('queued','running')", asset);
       if (active) {
         if (active.mode === mode && active.scope === scope && active.section === encode(section)
+            && (!correction || this.step(active.id, 'correction-base') === input.transcriptId)
             && (active.target ?? 'null') === encode(target)) return toJob(active);
         throw new Problem(409, 'この素材を処理中です。完了またはキャンセル後に再実行してください。');
       }
+      this.checkBrave(target);
       const id = randomUUID();
       this.exec(`INSERT INTO jobs(id,asset_id,mode,scope,section,target,state,stage,progress,created_at,updated_at)
         VALUES (?,?,?,?,?,?,'queued','待機',0,?,?)`, id, asset, mode, scope, encode(section), target ? encode(target) : null, now(), now());
+      if (correction) this.exec('INSERT INTO steps VALUES (?,?,?)', id, 'correction-base', encode(input.transcriptId));
       this.recordJobs(asset);
       return this.job(id);
     });
@@ -75,6 +91,7 @@ export class Jobs extends Domain {
     return this.write(() => {
       const job = this.job(id);
       this.s.assets.asset(job.assetId);
+      this.checkBrave(job.target);
       if (!['failed', 'cancelled'].includes(job.state)) throw new Problem(409, '再実行できるのは失敗またはキャンセルした処理です。');
       if (this.one("SELECT 1 FROM jobs WHERE asset_id=? AND state IN ('queued','running')", job.assetId)) {
         throw new Problem(409, 'この素材の別の処理が進行中です。');

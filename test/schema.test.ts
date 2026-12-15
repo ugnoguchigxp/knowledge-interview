@@ -17,7 +17,7 @@ test('a database created before versioning is upgraded in place without losing d
   const old = new Database(join(config.dataDir, 'knowledge.sqlite'));
   old.exec(baselineSchema);
   assert.equal(old.pragma('user_version', { simple: true }), 0);
-  old.prepare("INSERT INTO projects VALUES ('p1','既存の案件','','','','[]','2026-01-01T00:00:00.000Z')").run();
+  old.prepare("INSERT INTO projects VALUES ('p1','既存の案件','ポンプ','東京','点検','[]','2026-01-01T00:00:00.000Z')").run();
   old.prepare("INSERT INTO members VALUES ('p1','local','owner')").run();
   old.prepare("INSERT INTO assets(id,project_id,name,path,sha256,size,info,created_at) VALUES ('a1','p1','録画.mkv','original.mkv','h',9,?,'2026-01-01T00:00:00.000Z')").run(info);
   old.prepare("INSERT INTO jobs(id,asset_id,mode,scope,section,state,stage,progress,created_at,updated_at) VALUES ('j1','a1','Fast','all','null','queued','待機',0,'2026-01-01','2026-01-01')").run();
@@ -30,7 +30,11 @@ test('a database created before versioning is upgraded in place without losing d
   assert.equal(asset.capture, 'camera');
   assert.deepEqual(asset.screen, { roi: null });
   assert.equal(store.job('j1').target, null);
-  assert.equal(store.listProjects('local')[0].name, '既存の案件');
+  const oldProject = store.listProjects('local')[0];
+  assert.equal(oldProject.name, '既存の案件');
+  assert.deepEqual([oldProject.version, oldProject.learners, oldProject.goal, oldProject.about], [1, '', '', '']);
+  assert.deepEqual([oldProject.equipment, oldProject.site, oldProject.process], ['ポンプ', '東京', '点検']);
+  store.updateProject('p1', 'local', oldProject.version, { name: oldProject.name, learners: '新人' });
   // 新しい機能が既存の素材に対して使える。
   assert.equal(store.scenarios('a1').length, 0);
   assert.deepEqual(store.secrets('p1', 'local'), []);
@@ -44,6 +48,9 @@ test('a database created before versioning is upgraded in place without losing d
   // 再度開いても何も変わらない。
   const again = new Store(config);
   assert.equal(again.asset('a1').capture, 'camera');
+  assert.deepEqual(again.projectContext('p1'), {
+    name: '既存の案件', equipment: 'ポンプ', site: '東京', process: '点検', learners: '新人',
+  });
   again.close();
 });
 

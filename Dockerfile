@@ -15,6 +15,7 @@ WORKDIR /app
 # 依存だけ先に入れ、ソースの変更でこの層を無効にしない。
 COPY package.json bun.lock bunfig.toml ./
 COPY web/package.json web/package.json
+COPY vendor/interact vendor/interact
 RUN bun install --frozen-lockfile
 
 # whisper.cpp と small q5_1 を /opt/ki/models に置く（実行時のデータ用ボリュームに隠されない場所）。
@@ -38,7 +39,7 @@ ENV NODE_ENV=production \
     KI_WHISPER_BIN=/opt/ki/models/whisper-cli \
     KI_WHISPER_MODEL=/opt/ki/models/ggml-small-q5_1.bin \
     KI_HOST=0.0.0.0 \
-    KI_PORT=4318
+    KI_PORT=4518
 WORKDIR /app
 
 # ffmpeg、日本語フォント（PDF・解説動画）、fontconfig。
@@ -63,9 +64,9 @@ COPY --from=build /opt/ki/models /opt/ki/models
 
 USER bun
 VOLUME /data
-EXPOSE 4318
+EXPOSE 4518
 # KI_HOST=0.0.0.0 のため、KI_ACCESS_TOKENS がなければ起動時に拒否される（src/config.ts）。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD bun -e "fetch('http://127.0.0.1:'+(process.env.KI_PORT||4318)+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+  CMD bun -e "fetch('http://127.0.0.1:'+(process.env.KI_PORT||4518)+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bun", "src/start-all.ts"]

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { Evidence, KnowledgeBody, KnowledgeItem, KnowledgeRevision, Segment } from '../../src/contracts.js';
+import { useEffect, useRef, useState } from 'react';
+import type { Evidence, KnowledgeBody, KnowledgeItem, KnowledgeRevision, Segment, TeachingNote } from '../../src/contracts.js';
 import {
   assetUrl, canEdit, canReview, clock, dateLabel, request, send, useRemote, type Detail, type Hit, type Run,
 } from './client.js';
@@ -13,8 +13,8 @@ const kinds: KnowledgeBody['kind'][] = [
 const sources: Claim['source'][] = ['発話', '映像', '音声', '推定', '未確認'];
 const statusLabel = { approved: '承認済み', draft: 'レビュー待ち', needs_review: '要再確認' } as const;
 type Claim = KnowledgeBody['claims'][number];
-type Edit = { id?: string; base: string | null; transcriptId: string | null; body: KnowledgeBody };
-type NewDraft = { evidence?: Evidence; segment?: Segment; serial: number };
+type Edit = { id?: string; note?: TeachingNote; base: string | null; transcriptId: string | null; body: KnowledgeBody };
+type NewDraft = { evidence?: Evidence; segment?: Segment; note?: TeachingNote; serial: number };
 
 export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
   detail: Detail; run: Run; refresh: () => void; seek: (at: number) => void; openId: string | null; draft?: NewDraft;
@@ -36,13 +36,20 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
   const endpoint = assetUrl(detail.asset.id) + '/knowledge';
   const keyframes = new Map((detail.asset.keyframes ?? []).map((keyframe) => [keyframe.evidenceId, keyframe]));
 
+  const opened = useRef<number>(0);
   useEffect(() => {
-    if (!draft) return;
-    const { evidence, segment } = draft;
-    setEdit({ base: null, transcriptId: detail.asset.transcriptId, body: {
-      kind: '判断基準', title: '', conditions: '', questions: [], related: [],
-      claims: [{ text: segment?.text || '', source: segment ? '発話' : evidence ? evidence.kind === 'audio' ? '音声' : '映像' : '未確認',
-        segmentIds: segment ? [segment.id] : [], evidenceIds: evidence ? [evidence.id] : [] }],
+    if (!draft || draft.serial === opened.current) return;
+    opened.current = draft.serial;
+    const { evidence, segment, note } = draft;
+    const text = segment?.text || note?.point.trim() || note?.quote.trim() || note?.reason.trim() || '';
+    const claims: Claim[] = [{ text, source: segment ? '発話' : evidence ? evidence.kind === 'audio' ? '音声' : '映像' : '未確認',
+      segmentIds: segment ? [segment.id] : [], evidenceIds: evidence ? [evidence.id] : [] }];
+    if (note?.reason.trim() && text !== note.reason.trim()) {
+      claims.push({ text: note.reason.trim(), source: '未確認', segmentIds: [], evidenceIds: [] });
+    }
+    setEdit({ base: null, note, transcriptId: detail.asset.transcriptId, body: {
+      kind: '判断基準', title: note ? text.slice(0, 160) : '', conditions: '',
+      questions: note?.question.trim() ? [note.question.trim()] : [], related: [], claims,
     } });
   }, [draft, detail.asset.transcriptId]);
   useEffect(() => {
@@ -73,6 +80,10 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
           ...edit.body, title: edit.body.title.trim(), questions: edit.body.questions.map((v) => v.trim()).filter(Boolean),
         },
       });
+      const params = new URLSearchParams(location.hash.split('?')[1]);
+      if (params.has('evidence') || params.has('note')) {
+        location.replace('#a/' + detail.asset.id + '?item=' + saved.id);
+      }
       setSelected(saved.id);
       setEdit(undefined);
       setConfirm(false);
@@ -108,6 +119,11 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
     {!item && !edit && <p className="muted">レビュー対象の知識はまだありません。</p>}
     {edit && <form className="stack knowledge-edit" onSubmit={(event) => { event.preventDefault(); save(); }}>
       <div className="notice" role="status">未保存{conflict ? ' · サーバーに新しい下書きがあります' : ''}</div>
+      {edit.note && <div className="subpanel">
+        <strong>下書きのメモ</strong>
+        {edit.note.quote && <p className="note-text">{edit.note.quote}</p>}
+        <p>原本で確かめたら、記述ごとに出典の種別と根拠を選んでください。</p>
+      </div>}
       {conflict && latest && <details open><summary>差分を見る</summary><div className="diff-columns">
         <div><h3>最新の下書き</h3><BodyText body={latest.draft.body} /></div>
         <div><h3>未保存の編集</h3><BodyText body={edit.body} /></div>
@@ -133,7 +149,7 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
       {edit.body.claims.map((claim, i) =>
         // biome-ignore lint/suspicious/noArrayIndexKey: 記述（claim）は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
         <ClaimEditor key={i} claim={claim} segments={track?.segments || []}
-        evidence={detail.evidence} seek={seek} onChange={(next) => changeBody({ ...edit.body,
+        evidence={detail.evidence.filter(e => !e.scene || claim.evidenceIds.includes(e.id))} seek={seek} onChange={(next) => changeBody({ ...edit.body,
           claims: edit.body.claims.map((old, position) => position === i ? next : old),
         })} remove={edit.body.claims.length > 1 ? () => changeBody({ ...edit.body,
           claims: edit.body.claims.filter((_old, position) => position !== i),
@@ -163,8 +179,9 @@ export function KnowledgeReview({ detail, run, refresh, seek, openId, draft }: {
             {segment.text}</blockquote>;
         })}
         {(claim.source === '推定' || claim.source === '未確認') && <ClaimReason source={claim.source} questions={item.draft.body.questions} />}
-        {claim.source === '映像' && <p className="visual-note"><strong>引用した画像</strong>
-          <span className="muted"> {claim.evidenceIds.length} 枚。原本で画面を確認してから承認してください。</span></p>}
+        {claim.source === '映像' && <p className="visual-note"><strong>{detail.evidence.some(e =>
+          e.kind === 'video' && claim.evidenceIds.includes(e.id)) ? '引用した映像' : '引用した画像'}</strong>
+          <span className="muted"> {claim.evidenceIds.length} 件。原本で内容を確認してから承認してください。</span></p>}
         <div className={'claim-media' + (claim.source === '映像' ? ' visual' : '')}>{claim.evidenceIds.map((id) => {
           const evidence = detail.evidence.find((entry) => entry.id === id);
           const keyframe = keyframes.get(id);

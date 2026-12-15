@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
 import type { MediaInfo, Segment } from '../src/contracts.js';
 import type { PresentationBody, Scene } from '../src/presentation/contracts.js';
 import { defaultSettings } from '../src/presentation/contracts.js';
@@ -410,6 +412,28 @@ test('revoking voice consent, relinking a speaker and deleting a participant inv
   w.store.deleteParticipant(w.person.id, 'owner');
   assert.equal(status(w, wipe.id)?.status, 'needs_review');
   assert.ok(purged(w, wipe.renderId));
+});
+
+test('知識だけを引用した解説動画でも、素材の削除で編集版と旧形式の版が消える', async t => {
+  const w = await world(t);
+  const body = bodyOf([sourced(w, 's1', { visual: { kind: 'slide', heading: '手順', bullets: ['確認する'] } })]);
+  const first = w.store.createPresentation(w.project.id, 'editor', body);
+  const edited = w.store.savePresentation(first.id, 'editor', first.draftId, { ...body, title: '編集版' });
+  assert.deepEqual(edited.draft.sources.assets, [w.a.assetId]);
+  const other = approvedWith(w, [scene('other', w.b.images[0])]);
+  const render = w.store.enqueueRender(first.id, 'editor', { audience: 'review' });
+
+  // 旧形式の編集版では、出典の素材 ID が sources.items にだけ記録されている。
+  const db = new Database(join(w.config.dataDir, 'knowledge.sqlite'));
+  try {
+    db.prepare("UPDATE presentation_revisions SET sources=json_set(sources,'$.assets',json_array()) WHERE id=?").run(edited.draftId);
+  } finally { db.close(); }
+
+  assert.deepEqual(w.store.deleteAsset(w.a.assetId, 'owner').renderIds, [render.id]);
+  assert.deepEqual(w.store.presentationRevisions(first.id), []);
+  assert.deepEqual(w.store.presentations(w.project.id, 'owner').map(p => p.id), [other.id]);
+  assert.ok(purged(w, render.id));
+  assert.equal(w.store.render(other.renderId).state, 'succeeded');
 });
 
 test('deleting an asset removes the revisions that use it, and the presentation when none remain', async (t) => {

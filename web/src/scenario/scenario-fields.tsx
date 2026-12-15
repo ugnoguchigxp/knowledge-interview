@@ -1,3 +1,4 @@
+import { renameParameter } from '../../../src/scenario-parameters.js';
 import { useId, useState } from 'react';
 import { paramNamePattern } from '../../../src/contracts.js';
 import type { ScenarioBody, ScenarioParameter, SecretInfo } from '../client.js';
@@ -9,6 +10,7 @@ export function ScenarioFields({ body, onChange, secrets }: {
 }) {
   const names = useId();
   const patch = (next: Partial<ScenarioBody>) => onChange({ ...body, ...next });
+  const [duplicate, setDuplicate] = useState<{ index: number; name: string }>();
   const [newSecret, setNewSecret] = useState('');
   const paramNames = body.parameters.filter((entry) => entry.kind === 'param').map((entry) => entry.name);
   const addSecret = (name: string) => {
@@ -26,13 +28,22 @@ export function ScenarioFields({ body, onChange, secrets }: {
         && <small role="alert" className="error-text">接続先は https://ホスト名 の形式にしてください。</small>}</label>
     <details open={body.parameters.length > 0 || undefined}><summary>パラメータ <span className="count">{body.parameters.length} 件</span></summary>
       <div className="stack">
+        <small>名前を変えると入力と照合に使う変数名も変わります。実行用ZIPには例の値を含めません。</small>
         {body.parameters.map((entry, i) =>
           // biome-ignore lint/suspicious/noArrayIndexKey: パラメータ行は ID を持たない制御コンポーネントの配列で、順序はフォームの状態が唯一の根拠
           <fieldset key={i} className="param-row">
           <legend>パラメータ {i + 1}</legend>
           <div className="fields">
-            <label>名前<input value={entry.name} pattern={paramNamePattern} maxLength={64} required
-              onChange={(event) => patch({ parameters: body.parameters.map((old, p) => p === i ? { ...old, name: event.target.value.toUpperCase() } : old) })} /></label>
+            <label>名前<input value={duplicate?.index === i ? duplicate.name : entry.name} pattern={paramNamePattern} maxLength={64} required
+              onChange={event => {
+                const name = event.target.value.toUpperCase();
+                const taken = !!name && body.parameters.some((p, j) => j !== i && p.name === name);
+                event.currentTarget.setCustomValidity(taken ? 'その変数名は既に使われています。' : '');
+                setDuplicate(taken ? { index: i, name } : undefined);
+                if (!taken) onChange(renameParameter(body, i, name));
+              }}
+              onBlur={event => { event.currentTarget.setCustomValidity(''); setDuplicate(undefined); }} />
+              {duplicate?.index === i && <small role="alert">その変数名は既に使われています。</small>}</label>
             <label>種類<select value={entry.kind} onChange={(event) => patch({ parameters: body.parameters.map((old, p) => {
               if (p !== i) return old;
               const { example: _example, ...rest } = old;

@@ -21,6 +21,7 @@ export function testProcesses(config: Config) {
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('KI_'))),
       KI_HOST: '127.0.0.1', KI_PORT: port, KI_DATA_DIR: config.dataDir, KI_WHISPER_BIN: config.whisperBin,
+      KI_JA_ASR_DIR: config.japaneseAsr?.root, KI_JA_ALIGNER: config.japaneseAsr?.aligner,
       KI_WHISPER_MODEL: config.whisperModel, KI_CHROMIUM: config.chromium, KI_FFMPEG: config.ffmpeg, KI_FFPROBE: config.ffprobe,
     },
   });

@@ -60,7 +60,10 @@ function showTargets(page) {
   targets.replaceChildren();
   for (const [key, x, y, width, height] of destinations) {
     const link = anchor(targets, key);
-    link.title = pageByKey.get(key).title + 'の画面案へ';
+    if (key === 'teaching') {
+      link.href = 'teaching/index.html';
+      link.title = '教える題材を入力する試作へ';
+    } else link.title = pageByKey.get(key).title + 'の画面案へ';
     link.setAttribute('aria-label', link.title);
     Object.assign(link.style, {
       left: x / 1586 * 100 + '%', top: y / 992 * 100 + '%',

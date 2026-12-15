@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CandidateGroup, CaptureKind, DocumentLayout, Evidence, Job, Keyframe, KnowledgeItem, MediaInfo, ProjectInput, Role, ScreenSettings,
-  StageRun, Transcript,
+  Lecture, StageRun, Transcript,
 } from '../../src/contracts.js';
 
 export type {
@@ -10,7 +10,7 @@ export type {
 } from '../../src/contracts.js';
 
 export type Project = Required<ProjectInput> & {
-  id: string; role: Role; updatedAt: string; assets: number; knowledge: number; pending: number; processing: number;
+  id: string; version: number; role: Role; updatedAt: string; assets: number; knowledge: number; pending: number; processing: number;
 };
 export type Asset = {
   id: string; projectId: string; name: string; sha256: string; size: number; createdAt: string; info: MediaInfo;
@@ -20,6 +20,7 @@ export type Asset = {
   keyframes?: Keyframe[];
 };
 export type Detail = {
+  lectures?: Lecture[];
   asset: Asset; role: Role; jobs: Job[]; transcripts: Transcript[]; evidence: Evidence[]; items: KnowledgeItem[];
   layout: DocumentLayout; selections?: Record<string, string | null>;
   stages?: StageRun[];
@@ -30,11 +31,13 @@ export type Hit = {
   atUs: number | null; kind?: string; relation?: '類似' | '矛盾候補';
 };
 export type Capabilities = {
+  brave?: boolean;
+  correction?: 'local' | 'external' | null;
   fast: boolean; temporal: boolean; aligner: boolean; generation: boolean; search: boolean;
   maxBytes: number; origins?: string[]; organization?: boolean;
-  screen?: { ocr: boolean; vision: boolean; vault: 'keyring' | 'file' | 'env' | 'memory'; llm: boolean };
+  screen?: { kt?: boolean; scenes?: boolean; lectures?: boolean; ocr: boolean; vision: boolean; vault: 'keyring' | 'file' | 'env' | 'memory'; llm: boolean };
 };
-export type Run = <T>(task: () => Promise<T>, done?: string) => Promise<T | undefined>;
+export type Run = <T>(task: () => Promise<T>, done?: string | ((result: T) => string)) => Promise<T | undefined>;
 
 export class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -75,11 +78,12 @@ export function useRemote<T>(url: string | null, version: string | number = 0) {
 }
 
 export function upload(
-  project: string, mode: string, file: File, progress: (value: number) => void, capture: CaptureKind = 'camera',
+  project: string, mode: string, file: File, progress: (value: number) => void, capture: CaptureKind = 'camera', prepareOnly = false,
 ) {
   return new Promise<{ asset: Asset; job: Job }>((resolve, reject) => {
     const transport = new XMLHttpRequest();
-    transport.open('POST', '/api/projects/' + project + '/assets?mode=' + encodeURIComponent(mode) + '&consent=yes&capture=' + capture);
+    transport.open('POST', '/api/projects/' + project + '/assets?mode=' + encodeURIComponent(mode) + '&consent=yes&capture=' + capture
+      + (prepareOnly ? '&scope=media' : capture === 'screen' ? '&scope=kt' : ''));
     transport.responseType = 'json';
     transport.upload.onprogress = (event) => { if (event.lengthComputable) progress(event.loaded / event.total); };
     transport.onload = () => {
@@ -98,7 +102,7 @@ export const assetUrl = (id: string) => '/api/assets/' + id;
 export const evidenceUrl = (id: string) => '/api/evidence/' + id;
 export const projectUrl = (id: string) => '/api/projects/' + id;
 export const scenarioUrl = (id: string) => '/api/scenarios/' + id;
-export const captureLabel: Record<CaptureKind, string> = { camera: 'カメラ映像', screen: '画面録画' };
+export const captureLabel: Record<CaptureKind, string> = { camera: '実演・対話などの映像', screen: '画面録画' };
 export const modeOptions = ['Fast', 'Balanced', 'High Accuracy'] as const;
 export const stageLabel: Record<Job['state'], string> = {
   queued: '待機中', running: '処理中', succeeded: '完了', failed: '失敗', cancelled: 'キャンセル済み',

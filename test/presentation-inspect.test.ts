@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import sharp from 'sharp';
 import { Problem, configuration } from '../src/config.js';
 import type { Timeline } from '../src/presentation/contracts.js';
 import { ocrSecretScan, probeOutput, sampleTimes, visionReview } from '../src/presentation/inspect.js';
@@ -110,12 +111,15 @@ echo 'KI_JSON [[]]'
   });
 });
 
-test('ocrSecretScan with a real OCR model', { skip: skip || !process.env.KI_MODEL_PYTHON || !process.env.KI_OCR_MODEL ? 'KI_MODEL_PYTHON と KI_OCR_MODEL が必要です' : false }, async (t) => {
+test('ocrSecretScan with a real OCR model', { timeout: 120_000, skip: skip || !process.env.KI_MODEL_PYTHON || !process.env.KI_OCR_MODEL ? 'KI_MODEL_PYTHON と KI_OCR_MODEL が必要です' : false }, async () => {
   await withDirectory(async (dir) => {
     const video = join(dir, 'v.mp4');
-    const made = spawnSync(config.ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i',
-      'color=c=white:size=640x360:rate=30,drawtext=text=ABCD1234secret:fontsize=64:x=40:y=140', '-t', '2', '-pix_fmt', 'yuv420p', video]);
-    if (made.status !== 0) { t.skip('ffmpeg に drawtext がありません'); return; }
+    // 動画編集と同じく、drawtext のない FFmpeg でも読める画像を使う。
+    const title = join(dir, 'title.png');
+    await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">'
+      + '<rect width="640" height="360" fill="white"/><text x="40" y="200" font-family="sans-serif" font-size="64">ABCD1234secret</text></svg>'))
+      .png().toFile(title);
+    ffmpeg(['-loop', '1', '-i', title, '-r', '30', '-t', '2', '-pix_fmt', 'yuv420p', video]);
     const real = configuration(process.env);
     const hits = await ocrSecretScan(real, video, timeline, new Redactor([{ name: 'API_KEY', value: 'ABCD1234secret' }]), join(dir, 'work'), never());
     assert.deepEqual(hits, ['API_KEY']);

@@ -90,7 +90,7 @@ export class Presentations extends Domain {
       const itemId = scene.source.itemId;
       if (!itemId || items.has(itemId)) continue;
       const kept = pinned.get(itemId);
-      if (kept) { items.set(itemId, kept); continue; }
+      if (kept) { useAsset(kept.assetId); items.set(itemId, kept); continue; }
       const item = this.one('SELECT i.asset_id,i.published_id,a.project_id FROM items i JOIN assets a ON a.id=i.asset_id WHERE i.id=?', itemId);
       if (!item || item.project_id !== project) throw new Problem(400, '同じプロジェクトの知識を選んでください。');
       if (!item.published_id) throw new Problem(422, '解説動画の出典には承認済みの知識だけを使えます。');

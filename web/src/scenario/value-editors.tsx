@@ -109,18 +109,29 @@ export function ExpectationList({ label, list, paramNames, onChange }: {
 export function ExpectationEditor({ label, value, paramNames, onChange }: {
   label: string; value: Expectation; paramNames: string[]; onChange: (value: Expectation) => void;
 }) {
-  const needsTarget = value.kind === 'visible' || value.kind === 'hidden' || value.kind === 'text';
-  const needsText = value.kind === 'url' || value.kind === 'text' || value.kind === 'title';
+  const needsTarget = (kind: Expectation['kind']) => kind !== 'url' && kind !== 'title';
+  const needsText = (kind: Expectation['kind']) => !['visible', 'hidden', 'checked', 'unchecked'].includes(kind);
   return <div className="stack expectation-editor">
     <label>{label} の種類<select value={value.kind} onChange={(event) => {
       const kind = event.target.value as Expectation['kind'];
       const next: Expectation = { kind };
-      if (kind === 'visible' || kind === 'hidden' || kind === 'text') next.target = value.target ?? {};
-      if (kind === 'url' || kind === 'text' || kind === 'title') next.text = value.text ?? { kind: 'literal', text: '' };
+      if (needsTarget(kind)) next.target = value.target ?? {};
+      if (kind === 'result') {
+        next.result = { mode: 'EXPECTED_RESULT', emptyText: value.target?.text ?? '' };
+        next.target = { role: 'table' };
+        next.text = { kind: 'param', name: '' };
+      } else if (needsText(kind)) next.text = value.text ?? { kind: 'literal', text: '' };
       onChange(next);
     }}>{expectationKinds.map((kind) => <option key={kind} value={kind}>{expectationLabel[kind]}</option>)}</select></label>
-    {needsTarget && <TargetFields target={value.target ?? {}} onChange={(target) => onChange({ ...value, target })} />}
-    {needsText && <TextValueEditor label={label + ' の文字'} value={value.text ?? { kind: 'literal', text: '' }} paramNames={paramNames}
+    {value.kind === 'result' && <fieldset className="stack"><legend>検索結果の判定</legend>
+      <label>期待結果の変数名<input value={value.result?.mode ?? ''} required pattern={paramNamePattern} maxLength={64}
+        onChange={e => onChange({ ...value, result: { emptyText: value.result?.emptyText ?? '', mode: e.target.value.toUpperCase() } })} /></label>
+      <label>0件のときの表示文字<input required maxLength={200} value={value.result?.emptyText ?? ''}
+        onChange={e => onChange({ ...value, result: { mode: value.result?.mode ?? '', emptyText: e.target.value } })} /></label>
+      <small>下に結果の範囲と、検索欄で使った変数を指定します。match では範囲内の値、empty では0件の表示を完全一致で確認します。</small>
+    </fieldset>}
+    {needsTarget(value.kind) && <TargetFields target={value.target ?? {}} onChange={(target) => onChange({ ...value, target })} />}
+    {needsText(value.kind) && <TextValueEditor label={label + ' の文字'} value={value.text ?? { kind: 'literal', text: '' }} paramNames={paramNames}
       onChange={(text) => onChange({ ...value, text })} />}
   </div>;
 }

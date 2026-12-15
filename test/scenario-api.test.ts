@@ -3,10 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
 import { createApi } from '../src/api.js';
 import type { MediaInfo, ScenarioBody, ScenarioItem, Step } from '../src/contracts.js';
 import { assetDir } from '../src/media.js';
 import { processClaim } from '../src/pipeline.js';
+import { assetCacheDir } from '../src/presentation/assets.js';
+import { defaultSettings } from '../src/presentation/contracts.js';
+import { renderDir } from '../src/presentation/job.js';
+import { purgeFiles } from '../src/purge.js';
 import { run } from '../src/process.js';
 import { Store } from '../src/store.js';
 import { configuration } from '../src/config.js';
@@ -59,6 +64,97 @@ const step = (id: string, evidence: string[], extra: Partial<Step> = {}): Step =
 const scenario = (steps: Step[], extra: Partial<ScenarioBody> = {}): ScenarioBody => ({
   title: '受注を登録する', description: '', baseUrl: { kind: 'literal', text: 'https://app.example.com' },
   origins: ['https://app.example.com'], parameters: [], secrets: [], steps, questions: [], ...extra,
+});
+
+test('素材の削除は所有者に限り、解析中でも出典ごとに生成情報とファイルを消す', async t => {
+  const { store, config, call, project, assetId, transcriptId, evidence } = await setup(t);
+  const endpoint = '/api/assets/' + assetId;
+  const db = new Database(join(config.dataDir, 'knowledge.sqlite'), { readonly: true });
+  t.after(() => db.close());
+  const frame = store.addEvidence({ assetId, id: randomUUID(), startUs: 0, endUs: null, pts: '0', timeBase: '1/1000',
+    kind: 'image', reason: '画面変化', path: '0.webp', parentId: null, scene: { kind: 'cut', capture: 'screen', roi: null } });
+  store.setKeyframes(assetId, [{ evidenceId: frame.id, timeUs: 0, pts: '0', cause: 'cut', textness: 1, appearances: [],
+    ocr: '受注番号', description: '登録画面' }]);
+  store.setKeyframeExclusions(assetId, [{ pts: '3000', timeUs: 3e6 }]);
+  store.saveLectures(assetId, store.lectureSource(assetId).key, [{ title: '保存', note: '確認', startUs: 0,
+    endUs: video.durationUs, segmentIds: ['seg1'], imageIds: [frame.id], highlights: [frame.id], basis: 'multimodal' }]);
+  const item = store.addCandidate(assetId, transcriptId, { title: '受注の保存', kind: '手順', conditions: '', questions: [], related: [],
+    claims: [{ text: '保存ボタンを押します', source: '発話', segmentIds: ['seg1'], evidenceIds: [] }] });
+  store.approve(item.id, 'owner', item.draft.id);
+  assert.equal(store.search('owner', '受注の保存').length, 1);
+  const procedure = store.addScenarioCandidate(assetId, transcriptId, scenario([step('step1', evidence)]));
+  store.enqueue(assetId, 'Fast', 'verify', null, { scenarioId: procedure.id, revisionId: procedure.draftId,
+    parameters: { order: '受注番号123' }, headed: false, allowDestructive: false });
+  const job = store.claim()!;
+  store.commitStep(job, 'verify', () => store.addScenarioRun(job.id, procedure.id, procedure.draftId, [], ['入力値は？']),
+    { stage: 'verify', jobId: job.id, elapsedMs: 1, providers: ['Playwright'], version: '1', sourceSha256: 'x' });
+
+  const presentation = store.createPresentation(project.id, 'owner', {
+    title: '受注手順', description: '', settings: defaultSettings, chapters: [{ id: 'ch', title: '保存', scenes: [{
+      id: 's', role: '手順', durationUs: 5e6, visual: { kind: 'still', evidenceId: frame.id }, source: { itemId: item.id, claimIndex: 0 },
+      overlays: [], captions: [], narration: null, pip: null, glossary: [], transition: 'cut',
+    }] }],
+  });
+  const render = store.enqueueRender(presentation.id, 'owner', { audience: 'review' });
+  const other = store.registerAsset(project.id, 'owner', randomUUID(), {
+    name: '受注登録.mkv', path: 'original.mkv', size: 10, sha256: 'x', info: video,
+  }, 'Fast');
+  const cache = (id: string) => assetCacheDir(join(config.dataDir, 'render-cache'), id);
+  const removed = [assetDir(config, assetId), cache(assetId), renderDir(config, render.id)];
+  const kept = [assetDir(config, other.asset.id), cache(other.asset.id)];
+  for (const dir of [...removed, ...kept]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'file'), 'data');
+  }
+  for (const role of ['viewer', 'editor', 'reviewer'] as const) {
+    assert.equal((await call(role, 'DELETE', endpoint)).statusCode, 403);
+  }
+  assert.equal(store.heartbeat(job), true);
+  assert.equal(store.lectures(assetId).length, 1);
+  const deleted = await call('owner', 'DELETE', endpoint);
+  assert.deepEqual(deleted.json(), { ok: true, purgePending: false });
+  assert.equal((await call('owner', 'GET', endpoint)).statusCode, 404);
+  assert.equal((await call('owner', 'DELETE', endpoint)).statusCode, 404);
+  assert.equal(store.heartbeat(job), false);
+  assert.throws(() => store.commitStep(job, 'late', () => assert.fail('削除後の処理')), { name: 'AbortError' });
+  assert.equal(store.job(job.id).target, null);
+  assert.equal(store.step(job.id, 'verify'), undefined);
+  assert.deepEqual(store.stageRuns(assetId), []);
+  assert.deepEqual(store.eventsAfter(assetId, 0), []);
+  assert.deepEqual(store.scenarios(assetId), []);
+  assert.deepEqual(store.scenarioRevisions(procedure.id), []);
+  assert.deepEqual(store.scenarioRuns(procedure.id), []);
+  assert.deepEqual(store.transcripts(assetId), []);
+  assert.deepEqual(store.evidence(assetId), []);
+  assert.deepEqual(store.revisions(item.id), []);
+  assert.deepEqual(store.search('owner', '受注の保存'), []);
+  assert.deepEqual(store.presentations(project.id, 'owner'), []);
+  assert.deepEqual(db.prepare('SELECT keyframes,keyframe_exclusions FROM assets WHERE id=?').get(assetId),
+    { keyframes: '[]', keyframe_exclusions: '[]' });
+  assert.equal(db.prepare('SELECT 1 FROM lecture_sets WHERE asset_id=?').get(assetId), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM knowledge_fts WHERE item_id=?').get(item.id), undefined);
+  assert.deepEqual(store.pendingPurge(), []);
+  assert.deepEqual(store.pendingRenderPurge(), []);
+  for (const dir of removed) await assert.rejects(stat(dir), { code: 'ENOENT' });
+  for (const dir of kept) assert.equal(await readFile(join(dir, 'file'), 'utf8'), 'data');
+  assert.deepEqual(store.listAssets(project.id, 'owner').map(a => a.id), [other.asset.id]);
+  assert.equal(store.claim()?.id, other.job.id);
+});
+
+test('ファイル削除の完了を記録できない場合は削除待ちとし、同じキューから再試行できる', async t => {
+  const { store, config, call, assetId } = await setup(t);
+  const db = new Database(join(config.dataDir, 'knowledge.sqlite'));
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER block_purge BEFORE DELETE ON purge_queue BEGIN SELECT RAISE(ABORT, 'busy'); END");
+  const endpoint = '/api/assets/' + assetId;
+  const result = await call('owner', 'DELETE', endpoint);
+  assert.deepEqual(result.json(), { ok: true, purgePending: true });
+  assert.equal((await call('owner', 'GET', endpoint)).statusCode, 404);
+  assert.deepEqual(store.pendingPurge(), [assetId]);
+  db.exec('DROP TRIGGER block_purge');
+  assert.deepEqual(await purgeFiles(config, store, store.pendingPurge(), store.pendingRenderPurge()), { purgePending: false });
+  assert.deepEqual(store.pendingPurge(), []);
+  await assert.rejects(stat(assetDir(config, assetId)), { code: 'ENOENT' });
 });
 
 test('scenarios are versioned with conflict detection, and viewers only see approved versions', async (t) => {
@@ -326,7 +422,10 @@ test('verification jobs are limited to allowed origins and never accept secrets 
 test('capabilities, screen settings, provider kind and screen import', async (t) => {
   const s = await setup(t);
   const capabilities = (await s.call('viewer', 'GET', '/api/capabilities')).json();
-  assert.deepEqual(Object.keys(capabilities.screen).sort(), ['llm', 'ocr', 'vault', 'vision']);
+  assert.deepEqual(Object.keys(capabilities.screen).sort(), ['kt', 'lectures', 'llm', 'ocr', 'scenes', 'vault', 'vision']);
+  assert.equal(capabilities.screen.kt, true);
+  assert.equal(capabilities.screen.scenes, true);
+  assert.equal(capabilities.screen.lectures, false);
   assert.equal(capabilities.screen.vault, 'memory');
 
   const detail = (await s.call('viewer', 'GET', '/api/assets/' + s.assetId)).json();
@@ -425,4 +524,58 @@ test('file vault is encrypted and private, env vault is read-only, and neither n
   assert.equal(await env.get('p', 'UNSET_NAME'), null);
   await assert.rejects(env.set('p', 'SALES_PASSWORD', 'x'), { statusCode: 409 });
   await assert.rejects(env.remove('p', 'SALES_PASSWORD'), { statusCode: 409 });
+});
+
+test('レクチャーは編集者だけが確認でき、別の採用版や素材の注釈と混ざらない', async t => {
+  const s = await setup(t);
+  const { store, assetId, call } = s;
+  const url = '/api/assets/' + assetId;
+  const ids = [0, 3].map(at => store.addEvidence({
+    assetId, id: randomUUID(), startUs: at * 1e6, endUs: null, pts: String(at * 1000), timeBase: '1/1000',
+    kind: 'image', reason: '画面変化', path: at + '.webp', parentId: null, scene: { kind: 'cut', capture: 'screen', roi: null },
+  }).id);
+  const key = store.lectureSource(assetId).key;
+  const data = { startUs: 0, endUs: video.durationUs, title: 'ボタンを確認', note: '確認内容',
+    imageIds: ids, highlights: ids, segmentIds: ['seg1'], basis: 'multimodal' as const };
+  assert.throws(() => store.saveLectures(assetId, key, [{ ...data, imageIds: ids.slice(1) }]));
+  assert.equal(store.saveLectures(assetId, key, [data]), 1);
+  assert.deepEqual((await call('viewer', 'GET', url)).json().lectures, []);
+  const [p] = (await call('editor', 'GET', url)).json().lectures;
+  const endpoint = url + '/lectures/' + p.id;
+  assert.equal((await call('viewer', 'PUT', endpoint, { base: p.revision })).statusCode, 403);
+  const secret = '/api/projects/' + s.project.id + '/secrets/SECRET';
+  await call('owner', 'PUT', secret, { kind: 'secret', description: '', origins: [], passwordOnly: true });
+  assert.equal((await call('owner', 'PUT', secret + '/value', { value: secretValue })).statusCode, 204);
+  assert.equal((await call('editor', 'PUT', endpoint, { base: p.revision, correction: { title: '確認', note: secretValue } })).statusCode, 422);
+  assert.equal((await call('editor', 'PUT', endpoint, { base: p.revision })).json().status, 'accepted');
+  const next = store.saveTranscript(assetId, 'editor', { base: s.transcriptId,
+    segments: [{ id: 'seg1', startUs: 1_000_000, endUs: 3_000_000, text: '修正しました' }] });
+  assert.deepEqual(store.lectures(assetId), []);
+  assert.throws(() => store.saveLectures(assetId, key, [data]));
+  store.adoptTranscript(assetId, 'editor', s.transcriptId, next.id);
+  assert.equal(store.saveLectures(assetId, key, [data]), 1);
+  assert.equal(store.lectures(assetId)[0].status, 'accepted');
+});
+
+test('実行用ZIPは保存済みの変数名を維持し、パラメータの例と証拠画像を除く', async t => {
+  const s = await setup(t);
+  const target = { role: 'textbox', name: 'Code' };
+  const key = { kind: 'param', name: 'TICKET_ID' } as const;
+  const body = scenario([step('key', s.evidence, { action: 'fill', target, intent: 'コード入力',
+    value: key, expect: [{ kind: 'value', target, text: key }] })],
+  { parameters: [{ ...key, description: '受付番号', example: 'PRIVATE_SAMPLE_0001' }] });
+  const created = (await s.call('editor', 'POST', '/api/assets/' + s.assetId + '/scenarios',
+    { base: null, transcriptId: s.transcriptId, body })).json() as ScenarioItem;
+  const url = '/api/scenarios/' + created.id + '/export?audience=review&format=script';
+  assert.equal((await s.call('viewer', 'GET', url)).statusCode, 403);
+  const output = await s.call('editor', 'GET', url);
+  assert.equal(output.statusCode, 200);
+  const file = join(s.temp.path, 'script.zip');
+  await writeFile(file, output.rawPayload);
+  assert.doesNotMatch((await run('unzip', ['-Z1', file])).stdout.toString(), /evidence\//);
+  const text = (await run('unzip', ['-p', file])).stdout.toString();
+  assert.doesNotMatch(text, /PRIVATE_SAMPLE_0001/);
+  assert.match(text, /KI_PARAM_TICKET_ID=\n/);
+  assert.match(text, /\.fill\(param\("TICKET_ID"\)\)/);
+  assert.match(text, /\.toHaveValue\(param\("TICKET_ID"\)\)/);
 });

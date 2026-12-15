@@ -12,7 +12,7 @@ export function useScenarioRevision({ detail, time, run, refresh }: {
 }) {
   const { asset } = detail;
   const [version, setVersion] = useState(0);
-  const jobKey = detail.jobs.map((job) => job.id + job.state + (job.scope === 'screen' ? job.progress : '')).join(',');
+  const jobKey = detail.jobs.map((job) => job.id + job.state + (job.scope === 'screen' || job.scope === 'kt' ? job.progress : '')).join(',');
   const key = version + ':' + jobKey;
   const list = useRemote<ScenarioItem[]>(assetUrl(asset.id) + '/scenarios', key);
   const secretsResult = useRemote<SecretInfo[]>(projectUrl(asset.projectId) + '/secrets', key);
@@ -66,13 +66,14 @@ export function useScenarioRevision({ detail, time, run, refresh }: {
     if (!edit || busy) return;
     const body = cleanBody(reconcile(next ?? edit.body));
     setBusy(true);
-    void run(async () => {
+    return run(async () => {
       try {
         const saved = await send<ScenarioItem>(assetUrl(asset.id) + '/scenarios/' + edit.id, 'PUT', {
           base: edit.base, transcriptId: edit.transcriptId, body,
         });
         setEdit(fresh(saved)); setStale(undefined); setConfirm(false); setApproveError(undefined);
         reload(); refresh();
+        return saved;
       } catch (error) {
         if (error instanceof RequestError && error.status === 409) { setStale(error.message); reload(); }
         throw error;
@@ -103,7 +104,7 @@ export function useScenarioRevision({ detail, time, run, refresh }: {
 
   return {
     key, list, items, item, projectSecrets, edit, setEdit, busy, stale, setStale, approveError, confirm, setConfirm,
-    segments, latest, conflict, change, choose, create, save, approve, remove,
+    segments, latest, conflict, change, choose, create, save, approve, remove, reload,
   };
 }
 

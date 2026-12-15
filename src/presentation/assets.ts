@@ -35,7 +35,7 @@ export type PrepareInput = {
 
 const fontFamily = 'KI Sans';
 const fontExtensions = new Set(['.ttf', '.otf', '.ttc', '.woff', '.woff2']);
-const imageExtensions = new Set(['.png', '.jpg', '.jpeg']);
+const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const pipBox = { width: 640, height: 360 };
 const sha = (...parts: (string | number)[]) => createHash('sha256').update(parts.join('\u0000')).digest('hex');
 
@@ -147,7 +147,7 @@ export async function prepareAssets(config: Config, input: PrepareInput, signal:
     const asset = assetOf(evidence.assetId);
     const path = containedPath(assetDir(config, asset.id), evidence.path);
     const extension = extname(path).toLowerCase();
-    if (!imageExtensions.has(extension)) throw new Problem(415, '静止画は PNG か JPEG を指定してください。');
+    if (!imageExtensions.has(extension)) throw new Problem(415, '静止画は PNG、JPEG、WebP のいずれかを指定してください。');
     const name = 'media/' + (await hashFile(path)).slice(0, 32) + extension;
     await place(path, join(projectDir, name), true);
     const { stdout } = await run(config.ffprobe, [

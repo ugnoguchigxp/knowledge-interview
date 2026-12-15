@@ -5,6 +5,8 @@
  * 画面から読んだ文字列は、すべて JSON.stringify で文字列リテラルにするか、1行のコメントに整えてから出力する。
  * 生成コードのロケーターの意味は runtime 側（検証実行）と共通で、変更するときは両方をそろえる。
  */
+import { resultModes } from './scenario-parameters.js';
+import { ktBlocker, unanswered } from './kt.js';
 import type { Expectation, ScenarioBody, SecretInfo, Step, Target, TargetCore, TextValue } from './contracts.js';
 
 export type GeneratedFile = { path: string; content: string };
@@ -18,6 +20,8 @@ export type CodegenOptions = {
   secrets: Pick<SecretInfo, 'name' | 'kind' | 'origins' | 'passwordOnly'>[];
   audience: 'review' | 'approved';
   generatedAt: string;
+  /** 実行用の配布では端末内のサンプル値を含めない。 */
+  scriptOnly?: boolean;
 };
 
 /** 文字列リテラル。行区切り文字（U+2028/2029）もエスケープし、生成物が行単位の道具で壊れないようにする。 */
@@ -106,6 +110,8 @@ export function lintScenario(body: ScenarioBody, secretNames: readonly string[])
   const declaredParams = new Set(body.parameters.map((p) => p.name));
   const declaredSecrets = new Set([...body.secrets, ...sensitive]);
 
+  const blocked = ktBlocker(body);
+  if (blocked) add(blocked);
   if (body.origins.length === 0) add('接続先（origins）が1件もありません。');
   for (const name of declaredSecrets) {
     if (!registered.has(name)) add('秘密情報 ' + name + ' がプロジェクトに登録されていません。');
@@ -134,12 +140,17 @@ export function lintScenario(body: ScenarioBody, secretNames: readonly string[])
     useText(where, step.url);
     for (const e of [...step.expect, ...(step.when ? [step.when] : [])]) {
       useText(where, e.text);
-      if (e.kind === 'visible' || e.kind === 'hidden') {
+      if (e.kind === 'result') {
+        if (!e.result?.emptyText.trim()) add(where + ': 0件の場合に表示される文言を指定してください。');
+        if (!e.result?.mode) add(where + ': 検索結果の期待値を切り替えるパラメータが必要です。');
+        else useParam(where, e.result.mode, false);
+      }
+      if (!['url', 'text', 'title'].includes(e.kind)) {
         if (!e.target || !locatorExpression(e.target)) add(where + ': 期待状態・条件の要素を特定できません。');
       } else if (e.target && !locatorExpression(e.target)) {
         add(where + ': 期待状態・条件の要素を特定できません。');
       }
-      if (e.kind !== 'visible' && e.kind !== 'hidden' && !e.text) add(where + ': 期待状態に比べる文字がありません。');
+      if (!['visible', 'hidden', 'checked', 'unchecked'].includes(e.kind) && !e.text) add(where + ': 期待状態に比べる文字がありません。');
     }
     if (targetActions.has(step.action)) {
       const target = stepTarget(step);
@@ -172,14 +183,27 @@ export function lintScenario(body: ScenarioBody, secretNames: readonly string[])
 const textExpression = (value: AnyValue): string | null =>
   value?.kind === 'literal' ? q(value.text ?? '') : value?.kind === 'param' ? 'param(' + q(value.name ?? '') + ')' : null;
 
+function resultExpression(e: Expectation, scope: string | null, text: string | null) {
+  if (!scope || !text || !e.result?.mode || !e.result.emptyText.trim()) return null;
+  return '(param(' + q(e.result.mode) + ') === "empty" ? page.getByText(' + q(e.result.emptyText) +
+    ', { exact: true }) : ' + scope + '.getByText(' + text + ', { exact: true }).first())';
+}
+
 /** 実行する条件の式（when）。 */
 function condition(when: Expectation): string | null {
   const text = textExpression(when.text);
   const located = when.target ? locatorExpression(when.target) : null;
   if (when.target && !located) return null;
   switch (when.kind) {
+    case 'result': {
+      const expression = resultExpression(when, located, text);
+      return expression ? 'await ' + expression + '.isVisible()' : null;
+    }
     case 'visible': return located ? 'await ' + located + '.isVisible()' : null;
     case 'hidden': return located ? 'await ' + located + '.isHidden()' : null;
+    case 'checked': case 'unchecked': return located ? 'await ' + located + '.isChecked() === ' + (when.kind === 'checked') : null;
+    case 'value': return located && text ? 'await ' + located + '.inputValue() === ' + text : null;
+    case 'selected': return located && text ? 'await ' + located + ".locator('option:checked').evaluate(o => Reflect.get(o, 'label')) === " + text : null;
     case 'text': return text ? "(await " + (located ?? "page.locator('body')") + ".allTextContents()).join('').includes(" + text + ')' : null;
     case 'url': return text ? 'page.url().includes(' + text + ')' : null;
     case 'title': return text ? '(await page.title()).includes(' + text + ')' : null;
@@ -193,6 +217,17 @@ function expectation(e: Expectation): { code: string } | { problem: string } {
   const located = e.target ? locatorExpression(e.target) : null;
   if (e.target && !located) return { problem: '期待状態の要素を特定できません' };
   switch (e.kind) {
+    case 'result': {
+      const expression = resultExpression(e, located, text);
+      return expression ? { code: 'await expect(' + expression + ').toBeVisible();' } : { problem: '検索結果の照合に必要な設定がありません' };
+    }
+    case 'checked': case 'unchecked':
+      return located ? { code: 'await expect(' + located + ').toBeChecked({ checked: ' + (e.kind === 'checked') + ' });' }
+        : { problem: 'チェック欄を特定できません' };
+    case 'value': case 'selected':
+      if (!located || !text) return { problem: '照合する欄と値が必要です' };
+      return { code: 'await expect(' + located + (e.kind === 'selected'
+        ? ".locator('option:checked')).toHaveJSProperty('label', " : ').toHaveValue(') + text + ');' };
     case 'visible':
     case 'hidden':
       if (!located) return { problem: '期待状態の要素を特定できません' };
@@ -294,12 +329,14 @@ function action(body: ScenarioBody, step: Step, sensitive: Set<string>): Built {
 
 function renderStep(body: ScenarioBody, step: Step, index: number, sensitive: Set<string>): string[] {
   const number = index + 1;
+  if (step.review?.state === 'excluded') return ['  // 実行対象外　' + oneLine(step.intent) + (step.span ? '　' + timecode(step.span.startUs) : '')];
   const time = step.span ? timecode(step.span.startUs) : null;
   const title = (oneLine(step.intent) || step.action + ' ' + oneLine(step.id)) + (time ? '（原本 ' + time + '）' : '');
   const comments: string[] = [];
   if (step.intent) comments.push('// 目的: ' + oneLine(step.intent));
   if (step.knowledgeIds.length) comments.push('// 知識: ' + step.knowledgeIds.map(oneLine).join(', '));
   if (step.note) comments.push('// 注記: ' + oneLine(step.note));
+  if (step.review && unanswered(step)) comments.push('// 確認待ち　' + oneLine(step.review.prompt));
 
   const problems: string[] = [];
   let guard: string | null = null;
@@ -335,6 +372,7 @@ function renderStep(body: ScenarioBody, step: Step, index: number, sensitive: Se
 /** tests/<slug>.spec.ts の本文。 */
 export function generateSpec(body: ScenarioBody, options: CodegenOptions): string {
   const sensitive = sensitiveNames(body);
+  const blocked = ktBlocker(body);
   const lines = [
     "import { test, expect } from '@playwright/test';",
     "import { askHuman, confirmDestructive, fillSecret, guardOrigins, param } from '../ki-runtime';",
@@ -342,11 +380,28 @@ export function generateSpec(body: ScenarioBody, options: CodegenOptions): strin
     '// Knowledge Interview が生成したシナリオです。手順を直すときは、アプリ側でシナリオを編集して再生成してください。',
     '// 素材: ' + oneLine(options.sourceName) + ' / シナリオ: ' + oneLine(options.scenarioId) + ' / 版: ' + oneLine(options.revisionId)
       + ' / ' + (options.audience === 'approved' ? '承認済み' : 'レビュー用（未承認）') + ' / 生成: ' + oneLine(options.generatedAt),
+    ...(blocked ? ['// ' + blocked] : []),
     ...(body.description ? ['// 概要: ' + oneLine(body.description)] : []),
     '',
-    'test(' + q(body.title) + ', async ({ page }) => {',
+    (blocked ? 'test.skip(' : 'test(') + q(body.title) + ', async ({ page }) => {',
     '  await guardOrigins(page.context());',
   ];
+  const modes = resultModes(body);
+  const inputs = new Set<string>();
+  for (const step of body.steps) {
+    if (step.review?.state === 'excluded') continue;
+    for (const e of [...step.expect, ...(step.when ? [step.when] : [])]) {
+      if (e.kind !== 'result') continue;
+      if (e.text?.kind === 'param') inputs.add(e.text.name);
+    }
+  }
+  for (const name of modes) {
+    lines.push('  if (!["match", "empty"].includes(param(' + q(name) + '))) throw new Error(' +
+      q('KI_PARAM_' + name + ' に match または empty を指定してください。') + ');');
+  }
+  for (const name of inputs) {
+    lines.push('  if (!param(' + q(name) + ').trim()) throw new Error(' + q('KI_PARAM_' + name + ' を指定してください。') + ');');
+  }
   body.steps.forEach((step, index) => { lines.push('', ...renderStep(body, step, index, sensitive)); });
   lines.push('});', '');
   return lines.join('\n');
@@ -361,6 +416,7 @@ const tableCell = (value: unknown) => oneLine(value).replace(/\|/g, '\\|') || '-
 function readme(body: ScenarioBody, options: CodegenOptions, slug: string, secretNames: string[]): string {
   const sensitive = sensitiveNames(body);
   const params = body.parameters.filter((p) => p.kind === 'param');
+  const blocked = ktBlocker(body);
   const rows = body.steps.map((step, i) => '| ' + (i + 1) + ' | ' + (step.span ? timecode(step.span.startUs) : '-') + ' | ' + step.source
     + ' | ' + step.action + ' | ' + tableCell(step.intent) + ' |');
   const humans = body.steps.map((s, i) => ({ s, n: i + 1 })).filter(({ s }) => s.action === 'human' || s.value?.kind === 'human');
@@ -377,6 +433,9 @@ function readme(body: ScenarioBody, options: CodegenOptions, slug: string, secre
         ? '承認済みの版から作っています。'
         : 'レビュー用（未承認）の版から作っています。承認前の手順を含むため、検証用の環境でだけ実行してください。'),
     '',
+    ...(blocked ? ['## KT の確認待ち', '', blocked + ' この版はテストをスキップします。アプリで回答し、保存した版を再出力してください。', '',
+      ...body.steps.flatMap((s, i) => s.review && unanswered(s)
+        ? ['- ステップ ' + (i + 1) + (s.span ? '（' + timecode(s.span.startUs) + '）' : '') + '　' + oneLine(s.review.prompt)] : []), ''] : []),
     '## 実行方法',
     '',
     '```sh',
@@ -390,6 +449,10 @@ function readme(body: ScenarioBody, options: CodegenOptions, slug: string, secre
     '',
     '## 環境変数',
     '',
+    ...[...resultModes(body)].flatMap(name => [
+      '`KI_PARAM_' + name + '` に `match` を指定すると、結果の中に指定した値が表示されることを完全一致で確認します。' +
+      '`empty` を指定すると、0件を示す表示と照合します。期待値はテストの前に選んでください。', '',
+    ]),
     '| 名前 | 内容 |',
     '| --- | --- |',
     ...params.map((p) => '| `KI_PARAM_' + p.name + '` | ' + tableCell(p.description) + (p.example ? '（例: ' + tableCell(p.example) + '）' : '') + ' |'),
@@ -431,6 +494,7 @@ function readme(body: ScenarioBody, options: CodegenOptions, slug: string, secre
  * .env.example、README.md、package.json、.gitignore を返す。証拠画像は呼び出し側が追加する。
  */
 export function generateProject(body: ScenarioBody, options: CodegenOptions, runtimeSource: string): GeneratedFile[] {
+  if (options.scriptOnly) body = { ...body, parameters: body.parameters.map(({ example: _example, ...p }) => p) };
   const slug = scenarioSlug(body.title);
   const policies = new Map(options.secrets.map((s) => [s.name, s]));
   const names = [...new Set([...body.secrets, ...sensitiveNames(body)])];
@@ -451,10 +515,12 @@ export function generateProject(body: ScenarioBody, options: CodegenOptions, run
     envLines.push('KI_PARAM_' + body.baseUrl.name + '=');
     paramNames.add(body.baseUrl.name);
   }
+  const modes = resultModes(body);
   for (const p of params) {
     if (paramNames.has(p.name)) continue;
     paramNames.add(p.name);
     if (p.description) envLines.push('# ' + oneLine(p.description));
+    if (modes.has(p.name)) envLines.push('# match（指定した値がある）または empty（0件）');
     if (p.example) envLines.push('# 例: ' + oneLine(p.example));
     envLines.push('KI_PARAM_' + p.name + '=');
   }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Problem, now } from '../config.js';
 import type { Role, ScenarioBody, ScenarioInput, ScenarioItem, ScenarioRevision, ScenarioRun, StepRunResult } from '../contracts.js';
+import { ktBlocker, startAddress } from '../kt.js';
 import { Domain, type Row, encode, decode } from './shared.js';
 import type { Asset } from './types.js';
 
@@ -66,6 +67,14 @@ export class Scenarios extends Domain {
     }
   }
   private checkScenarioBody(body: ScenarioBody) {
+    for (const step of body.steps) {
+      if (step.review?.state === 'excluded' && (step.action !== 'wait' || step.expect.length || step.destructive || step.when)) {
+        throw new Problem(422, '除外済みの場面を操作に戻すには、KT の回答を変更してください。');
+      }
+      if (step.review?.kind === 'start' && step.action === 'navigate' && step.url?.kind === 'literal') {
+        try { startAddress(step.url.text); } catch { throw new Problem(422, '認証情報などを含まない検証用 URL を入力してください。'); }
+      }
+    }
     const ids = body.steps.map((step) => step.id);
     if (new Set(ids).size !== ids.length) throw new Problem(400, 'ステップの識別子が重複しています。');
     if (body.parameters.some((parameter) => parameter.kind === 'sensitive' && parameter.example !== undefined)) {
@@ -138,6 +147,8 @@ export class Scenarios extends Domain {
         return !a || !b || a.text !== b.text || a.startUs !== b.startUs || a.endUs !== b.endUs;
       }))) throw new Problem(409, '採用済みの文字起こしから根拠を確認し直してください。');
       const problems: string[] = [];
+      const blocked = ktBlocker(body);
+      if (blocked) problems.push(blocked);
       if (!body.origins.length) problems.push('操作を許す接続先を1件以上指定してください。');
       const unconfirmed = body.steps.filter((step) => step.source === '未確認').map((step) => step.id);
       if (unconfirmed.length) problems.push('未確認のステップがあります（' + unconfirmed.join('、') + '）。');
