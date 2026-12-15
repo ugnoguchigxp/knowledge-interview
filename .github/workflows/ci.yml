@@ -18,20 +18,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk
-      - run: pnpm install --frozen-lockfile
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk procps unzip
+      - run: bun install --frozen-lockfile
       - name: Playwright Chromium
-        run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm lint
-      - run: pnpm typecheck
+        run: bun run playwright install --with-deps chromium
+      - run: bun run lint
+      - run: bun run build
       - name: Test with coverage
-        run: pnpm test:coverage
-      - run: pnpm --filter @ki/web build
+        run: bun run test:coverage

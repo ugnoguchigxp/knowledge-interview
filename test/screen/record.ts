@@ -126,13 +126,24 @@ async function perform(input: RecordInput, rawDir: string, cursor: boolean) {
   const values = { ...demoValues, ...input.values };
   const browser = await chromium.launch({ executablePath: input.config.chromium });
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, recordVideo: { dir: rawDir, size: { width: 1280, height: 720 } } });
+    const viewport = { width: 1280, height: 720 };
+    const context = await browser.newContext({ viewport });
     await serveDemo(context);
     if (cursor) await context.addInitScript(cursorScript);
     const page = await context.newPage();
-    // 録画は newPage の中で始まる。基準を後に取り、正解の時刻が映像より遅れないようにする。
-    const origin = Date.now();
-    const video = page.video();
+    // 最初の白紙が録画に入ってから操作を始め、実際の先頭フレームの時刻を基準にする。
+    const raw = join(rawDir, 'screen.webm');
+    let origin = 0;
+    let lastFrame = 0;
+    await page.screencast.start({
+      path: raw, size: viewport,
+      onFrame: ({ timestamp }) => {
+        lastFrame = Math.round(timestamp);
+        origin ||= lastFrame;
+      },
+    });
+    await page.evaluate(() => { document.body.style.backgroundColor = 'white'; });
+    await expect.poll(() => origin, { timeout: 10_000 }).toBeGreaterThan(0);
     const locate = (target: Target): Locator => {
       const expression = locatorExpression(target);
       if (!expression) throw new Error('要素を特定できません');
@@ -191,6 +202,9 @@ async function perform(input: RecordInput, rawDir: string, cursor: boolean) {
           const url = step.url?.kind === 'literal' ? step.url.text : '';
           const base = body.baseUrl.kind === 'literal' ? body.baseUrl.text : '';
           await page.goto(/^https?:/.test(url) ? url : base.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, ''));
+          // loadの直後はまだ遷移前のフレームしか届いていないことがある。描画を促し、録画を確認してから進む。
+          await page.screenshot();
+          await expect.poll(() => lastFrame - origin, { timeout: 10_000 }).toBeGreaterThanOrEqual(startUs / 1000);
           break;
         }
         case 'click': case 'dblclick': case 'hover': case 'check': case 'uncheck': {
@@ -225,8 +239,9 @@ async function perform(input: RecordInput, rawDir: string, cursor: boolean) {
     }
     await sleep(1200);
     const durationUs = (Date.now() - origin) * 1000;
+    await page.screencast.stop();
     await context.close();
-    return { raw: await video!.path(), truth, durationUs, snapshots };
+    return { raw, truth, durationUs, snapshots };
   } finally {
     await browser.close();
   }
@@ -262,20 +277,7 @@ export async function recordDemo(input: RecordInput): Promise<RecordResult> {
   const rawDir = join(input.dir, 'raw');
   await rm(rawDir, { recursive: true, force: true });
   await mkdir(rawDir, { recursive: true });
-  const performed = await perform(input, rawDir, variant.cursor !== false);
-  const { raw, snapshots } = performed;
-  let { truth, durationUs } = performed;
-  // 映像は最初のフレームから始まる。白紙のページでは描画が起きず、録画の開始が newPage より遅れることがある。
-  // 実時間と映像の長さの差を遅れとみなし、正解の時刻を映像の時刻に合わせる。
-  const probe = await run(input.config.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', raw]);
-  const videoUs = Number(probe.stdout.toString().trim()) * 1_000_000;
-  const lateUs = Number.isFinite(videoUs) ? durationUs - videoUs : 0;
-  if (lateUs > 300_000) {
-    const shift = (us: number) => Math.max(0, Math.round(us - lateUs));
-    truth = truth.map((item) => ({ ...item, startUs: shift(item.startUs), endUs: shift(item.endUs) }));
-    for (const snapshot of snapshots) snapshot.timeUs = shift(snapshot.timeUs);
-    durationUs = shift(durationUs);
-  }
+  const { raw, snapshots, truth, durationUs } = await perform(input, rawDir, variant.cursor !== false);
   const voices = await synthesize(input, input.dir, truth);
 
   const framed = variant.frame === true;

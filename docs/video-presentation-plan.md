@@ -283,17 +283,17 @@ export const presentationSchema = Type.Object({
 画面でしかできない操作は作らない。AIエージェントもCLIとAPIから操作する。MCPサーバーはこの計画では作らない。必要になったら、このCLIとAPIの上に薄く載せる。
 
 ~~~sh
-pnpm ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID   # 下書きを生成
-pnpm ki presentation show PRESENTATION_ID --json
-pnpm ki presentation edit PRESENTATION_ID ops.json            # IDを指定した部分更新（下記）
-pnpm ki presentation lint PRESENTATION_ID
-pnpm ki presentation still PRESENTATION_ID --at 12.5 still.png
-pnpm ki presentation check PRESENTATION_ID SCENE_ID people   # 人の確認記録
-pnpm ki presentation approve PRESENTATION_ID
-pnpm ki render PRESENTATION_ID --audience approved --format mp4
-pnpm ki work
-pnpm ki presentation export PRESENTATION_ID package.zip
-pnpm ki publish-consent PARTICIPANT_ID --face --voice --note "2026-12 書面で同意"
+bun run ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID   # 下書きを生成
+bun run ki presentation show PRESENTATION_ID --json
+bun run ki presentation edit PRESENTATION_ID ops.json            # IDを指定した部分更新（下記）
+bun run ki presentation lint PRESENTATION_ID
+bun run ki presentation still PRESENTATION_ID --at 12.5 still.png
+bun run ki presentation check PRESENTATION_ID SCENE_ID people   # 人の確認記録
+bun run ki presentation approve PRESENTATION_ID
+bun run ki render PRESENTATION_ID --audience approved --format mp4
+bun run ki work
+bun run ki presentation export PRESENTATION_ID package.zip
+bun run ki publish-consent PARTICIPANT_ID --face --voice --note "2026-12 書面で同意"
 ~~~
 
 **部分更新。** `ops.json` は、次の操作の配列で、`base`（読み込んだ版のID）を付ける。

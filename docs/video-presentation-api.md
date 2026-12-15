@@ -49,19 +49,19 @@
 ## CLI
 
 ~~~sh
-pnpm ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID
-pnpm ki presentation list PROJECT_ID
-pnpm ki presentation show PRESENTATION_ID            # JSON（item・lint・gate）
-pnpm ki presentation edit PRESENTATION_ID ops.json   # { base, ops } または ops の配列（base は現在の下書き）
-pnpm ki presentation save PRESENTATION_ID body.json
-pnpm ki presentation lint PRESENTATION_ID
-pnpm ki presentation still PRESENTATION_ID --at 12.5 still.png
-pnpm ki presentation check PRESENTATION_ID SCENE_ID people|mask
-pnpm ki presentation approve PRESENTATION_ID
-pnpm ki presentation rewrite PRESENTATION_ID SCENE_ID
-pnpm ki render PRESENTATION_ID --audience review|approved [--quality draft|standard|high]
-pnpm ki render-status RENDER_ID
-pnpm ki work                                          # 待機中のジョブまたは描画を1件実行
-pnpm ki presentation export RENDER_ID package.zip
-pnpm ki publish-consent PARTICIPANT_ID [--face] [--voice] --note "2026-12 書面で同意"
+bun run ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID
+bun run ki presentation list PROJECT_ID
+bun run ki presentation show PRESENTATION_ID            # JSON（item・lint・gate）
+bun run ki presentation edit PRESENTATION_ID ops.json   # { base, ops } または ops の配列（base は現在の下書き）
+bun run ki presentation save PRESENTATION_ID body.json
+bun run ki presentation lint PRESENTATION_ID
+bun run ki presentation still PRESENTATION_ID --at 12.5 still.png
+bun run ki presentation check PRESENTATION_ID SCENE_ID people|mask
+bun run ki presentation approve PRESENTATION_ID
+bun run ki presentation rewrite PRESENTATION_ID SCENE_ID
+bun run ki render PRESENTATION_ID --audience review|approved [--quality draft|standard|high]
+bun run ki render-status RENDER_ID
+bun run ki work                                          # 待機中のジョブまたは描画を1件実行
+bun run ki presentation export RENDER_ID package.zip
+bun run ki publish-consent PARTICIPANT_ID [--face] [--voice] --note "2026-12 書面で同意"
 ~~~

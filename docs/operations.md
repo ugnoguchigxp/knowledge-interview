@@ -4,22 +4,23 @@
 
 ## 一括起動
 
-`pnpm build` の後、APIサーバーとWorkerを1つのコマンドで起動します。
+開発時は `bun run dev` でWeb画面のビルドと一括起動を行います。`bun run build` で型検査とWeb画面のビルドを済ませた環境では、次のコマンドでAPIサーバーとWorkerを起動します。
 
 ~~~sh
-pnpm start:all          # node dist/src/start-all.js と同じ
-KI_WORKERS=2 pnpm start:all
+bun run start:all          # bun src/start-all.ts と同じ
+KI_WORKERS=2 bun run start:all
 ~~~
 
-- 子プロセスのnode（`server.js`、`worker.js`）を同じ環境変数で起動し、出力に `[server]`、`[worker]` を付けます。
+- Bunが `src/server.ts` と `src/worker.ts` を同じ環境変数で起動し、出力に `[server]`、`[worker]` を付けます。
+- ローカル起動ではCompose用の `.env` を自動で読み込みません。設定はシェルの環境変数で渡します。
 - Ctrl+C（SIGINT）とSIGTERMは両方へ転送し、両方の終了を待ちます。待ち時間は30秒で、超えると強制終了します。2回目の要求は即時に強制終了します。
 - どちらかが予期せず終了すると、もう一方を止めて非0で終了します。起動設定の誤り（`KI_HOST` のみ変更して `KI_ACCESS_TOKENS` がない等）は、この経路で終了します。
 - `KI_WORKERS` は1から16（既定1）。Workerは `[worker-1]`、`[worker-2]` になります。ジョブの取得は排他トランザクションとトークン付きのリースで行うため、複数でも同じジョブを重複して処理しません。ただしWhisperや描画はCPUとメモリを多く使うので、ホストの余力に合わせて増やしてください。期限切れメディアの掃除は各Workerが行い、重複しても結果は変わりません。
-- 従来どおり `pnpm start` と `pnpm worker` を別々に起動することもできます。
+- 従来どおり `bun run start` と `bun run worker` を別々に起動することもできます。
 
 ## Docker
 
-イメージはビルド時に `pnpm install --frozen-lockfile`、`pnpm setup:whisper`、`pnpm build` を実行します。whisper.cppとsmall q5_1は `/opt/ki/models` に入り、オフラインで認識します。実行環境にはFFmpeg、日本語フォント（Noto CJK）、PlaywrightのChromiumを含みます。非rootの `node` ユーザーで動き、データは `/data`（ボリューム）に保存します。
+イメージはビルド時に `bun install --frozen-lockfile`、`bun run setup:whisper`、`bun run build`、`bun prune --production` を実行します。whisper.cppとsmall q5_1は `/opt/ki/models` に入り、オフラインで認識します。実行環境にはFFmpeg、日本語フォント（Noto CJK）、PlaywrightのChromiumを含みます。非rootの `bun` ユーザーで動き、データは `/data`（ボリューム）に保存します。
 
 ~~~sh
 echo 'KI_ACCESS_TOKENS={"admin":"24文字以上のアクセス鍵にする"}' > .env
@@ -36,23 +37,24 @@ docker compose logs -f ki
 
 ## Linux（Debian / Ubuntu）への導入
 
+[Bunのインストール手順](https://bun.com/docs/installation)に従い、`package.json` の `packageManager` で指定した版を用意します。
+
 ~~~sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  ffmpeg fonts-noto-cjk fontconfig build-essential cmake python3 curl ca-certificates perl git
-# Node.js 24 と pnpm 10 を導入（例: corepack）
-corepack enable && corepack prepare pnpm@10.24.0 --activate
+  ffmpeg fonts-noto-cjk fontconfig build-essential cmake python3 curl ca-certificates perl git procps unzip
+bun --version
 
-pnpm install --frozen-lockfile
-pnpm setup:whisper                              # .ki/models にwhisper-cliとモデル
-pnpm exec playwright install --with-deps chromium   # PDF・解説動画・画面検証用（sudoを要求します）
-pnpm build
-pnpm start:all
+bun install --frozen-lockfile
+bun run setup:whisper                              # .ki/models にwhisper-cliとモデル
+bun run playwright install --with-deps chromium   # PDF・解説動画・画面検証用（sudoを要求します）
+bun run build
+bun run start:all
 ~~~
 
 - `setup-whisper.sh` は `shasum`（perl）、`curl`、`cmake` を使います。
 - `KI_CHROMIUM` はLinuxでは未指定で構いません（Playwrightのブラウザを使います）。解説動画の描画は、`playwright install chromium` が入れる `chrome-headless-shell` を自動で探します。
-- 常駐させる場合は、`start:all` をsystemdのサービスにします。`WorkingDirectory` はビルドしたフォルダー、`Environment` または `EnvironmentFile` にKI_*を書き、`KillSignal=SIGTERM`、`TimeoutStopSec=60` を指定します。
+- 常駐させる場合は、systemdの `ExecStart` にBunの絶対パスと `src/start-all.ts` を指定します。`WorkingDirectory` はプロジェクトのルート、`Environment` または `EnvironmentFile` にKI_*を書き、`KillSignal=SIGTERM`、`TimeoutStopSec=60` を指定します。
 
 ## 運用の環境変数
 
@@ -111,9 +113,9 @@ pnpm start:all
 
 | 項目 | 状況 |
 | --- | --- |
-| `start-all`（子プロセスの出力の接頭辞、シグナル転送、異常終了での停止、強制終了、`KI_WORKERS` の解釈） | macOS arm64（Node 24）でダミーの子プロセスを使う `test/start-all.test.ts` で検証。実際のserver・workerの一括起動は未実施。 |
-| `KI_WORKERS` が2以上のとき | `src/store.ts` のジョブ取得（排他トランザクションとリース）を読んで確認したのみ。複数Workerでの実処理は未実施。 |
-| `compose.yaml` | `docker compose config` で構文と必須変数の検査のみ。 |
-| `Dockerfile` | **未ビルド。** 作業環境でDockerデーモンが動いていなかったため、`docker build` も実行していません。Debianのパッケージ名、`pnpm prune --prod` 後の実行、Chromiumの導入は初回ビルドで確認してください。 |
-| Linux（Debian / Ubuntu）の手順 | **未実施。** CIがUbuntu 24.04で `ffmpeg`、`fonts-noto-cjk`、`playwright install --with-deps chromium` を使う構成を参考にしています。 |
+| 一括起動と停止 | macOS arm64、Bun 1.4.4で `bun run dev` と `bun run start:all` を確認。APIとWorker 2つが起動し、SIGINT・SIGTERMで子プロセスも終了しました。異常終了や強制終了は `test/start-all.test.ts` で確認しています。 |
+| `KI_WORKERS=2` | Linux arm64のコンテナで合成動画を2件同時に取り込み、両方の文字起こしと動画の範囲取得を確認しました。 |
+| `compose.yaml` | 専用のボリュームで起動し、アクセス鍵の検査、ヘルスチェック、再起動後のデータ保持を確認しました。 |
+| `Dockerfile` | Linux arm64でビルドし、開発用依存の削除後に非rootでアプリとChromiumが動作しました。 |
+| Linux（arm64） | Debian 13の本番用イメージで起動と解析を確認しました。Ubuntu 24.04のコンテナーではNode.jsを入れずに依存の導入、型検査、Webビルド、テストを実行しました。ホストに直接導入する手順とsystemdでの常駐は未検証です。 |
 | 対象のAMD Linux機 | 未評価（[受け入れ記録](acceptance.md)参照）。 |

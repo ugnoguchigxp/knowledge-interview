@@ -37,7 +37,7 @@ export function testProcesses(config: Config) {
   }
   return {
     async startApi() {
-      server = start('dist/src/server.js');
+      server = start('src/server.ts');
       let output = '';
       let error = '';
       server.stdout.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
@@ -51,7 +51,7 @@ export function testProcesses(config: Config) {
       return origin;
     },
     startWorker() {
-      worker = start('dist/src/worker.js');
+      worker = start('src/worker.ts');
       worker.stdout.resume();
       worker.stderr.resume();
     },

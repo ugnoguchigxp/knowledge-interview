@@ -1,7 +1,6 @@
-import { createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
@@ -346,16 +345,12 @@ export async function writeReport(
 }
 
 let runtimeText: Promise<string> | undefined;
-/** 生成するプロジェクトに同梱する ki-runtime.ts。ビルド後（dist/src）とtsx実行（src）の両方で探す。 */
+/** 生成するプロジェクトに同梱する ki-runtime.ts。 */
 function runtimeSource() {
-  runtimeText ??= (async () => {
-    for (const path of ['../../runtime/ki-runtime.ts', '../runtime/ki-runtime.ts']) {
-      const file = fileURLToPath(new URL(path, import.meta.url));
-      if (existsSync(file)) return readFile(file, 'utf8');
-    }
+  runtimeText ??= readFile(new URL('../runtime/ki-runtime.ts', import.meta.url), 'utf8').catch(() => {
+    runtimeText = undefined;
     throw new Problem(500, '実行補助（ki-runtime.ts）が見つかりません。');
-  })();
-  runtimeText.catch(() => { runtimeText = undefined; });
+  });
   return runtimeText;
 }
 

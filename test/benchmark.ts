@@ -109,11 +109,11 @@ try {
   console.log(JSON.stringify({
     source: { name: basename(media), size: input.size, durationUs: input.info.durationUs,
       width: input.info.video?.width, height: input.info.video?.height },
-    platform: process.platform + '/' + process.arch, node: process.version, cpuCount: availableParallelism(),
+    platform: process.platform + '/' + process.arch, bun: process.versions.bun, cpuCount: availableParallelism(),
     memoryBytes: totalmem(), ffmpeg: info.stdout.toString().split('\n')[0], mode,
     providers: { asr: transcript?.provider, temporal: mode !== 'Fast' && config.python ? config.temporalModel : null },
     ingestMs, workerMs, exportMs, totalProcessingMs: workerMs + exportMs, stageMs,
-    diskBytes: await directorySize(config.dataDir), nodePeakRssKiB: process.resourceUsage().maxRSS,
+    diskBytes: await directorySize(config.dataDir), peakRssKiB: process.resourceUsage().maxRSS,
     counts: { segments: transcript?.segments.length || 0, groups: asset.groups.length,
       evidence: store.evidence(id).length, knowledge: store.items(id).length },
     asr: expected ? { cer: cer(expected, spoken), terms: ['ポンプ', '点灯', '停止'].map((term) => ({ term, matched: spoken.includes(term) })) } : undefined,

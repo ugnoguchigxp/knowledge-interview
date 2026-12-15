@@ -103,8 +103,8 @@ export function seconds(value: number | string): number {
 }
 export const us = (value: number | string) => Math.round(seconds(value) * 1e6);
 
-/** dist/test/eval から見たリポジトリの根。 */
-export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+/** test/eval から見たリポジトリの根。 */
+export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 /** シンボリックリンクを解いた絶対パス。まだない部分は、存在する親を解いてからつなぐ。 */
 function real(path: string): string {

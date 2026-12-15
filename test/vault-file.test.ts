@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { openVault } from '../src/vault.js';
 import { configuration } from '../src/config.js';
@@ -11,8 +10,8 @@ import { temporary } from './fixtures.js';
 
 const key = randomBytes(32).toString('base64');
 const settings = (dir: string) => configuration({ KI_DATA_DIR: dir, KI_VAULT: 'file', KI_VAULT_KEY: key });
-const vaultModule = fileURLToPath(new URL('../src/vault.js', import.meta.url));
-const configModule = fileURLToPath(new URL('../src/config.js', import.meta.url));
+const vaultModule = new URL('../src/vault.ts', import.meta.url).href;
+const configModule = new URL('../src/config.ts', import.meta.url).href;
 
 const script = `
 const { openVault } = await import(process.env.VAULT_MODULE);
@@ -25,8 +24,8 @@ await Promise.all(Array.from({ length: Number(process.env.COUNT) }, (_, i) => va
 function child(dir: string, writer: string, count: number): Promise<void> {
   return new Promise((done, fail) => {
     const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, KI_DATA_DIR: dir, KI_VAULT: 'file', KI_VAULT_KEY: key, VAULT_MODULE: 'file://' + vaultModule,
-        CONFIG_MODULE: 'file://' + configModule, WRITER: writer, COUNT: String(count) },
+      env: { ...process.env, KI_DATA_DIR: dir, KI_VAULT: 'file', KI_VAULT_KEY: key, VAULT_MODULE: vaultModule,
+        CONFIG_MODULE: configModule, WRITER: writer, COUNT: String(count) },
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     let err = '';

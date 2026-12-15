@@ -156,10 +156,10 @@ export function workerCount(env: NodeJS.ProcessEnv): number {
   return count;
 }
 
-/** 既定の子プロセス（ビルド済みのserver.jsとworker.js）。同じ環境変数を渡す。 */
+/** APIとワーカーは監督プロセスと同じBun・環境変数で実行する。 */
 export function defaultSpecs(env: NodeJS.ProcessEnv = process.env): ChildSpec[] {
-  const server = fileURLToPath(new URL('./server.js', import.meta.url));
-  const worker = fileURLToPath(new URL('./worker.js', import.meta.url));
+  const server = fileURLToPath(new URL('./server.ts', import.meta.url));
+  const worker = fileURLToPath(new URL('./worker.ts', import.meta.url));
   const workers = workerCount(env);
   return [
     { name: 'server', command: process.execPath, args: [server], env },

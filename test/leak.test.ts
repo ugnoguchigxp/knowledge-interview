@@ -22,7 +22,7 @@ const keys = { owner: 'test-owner-key-length-0123456789', editor: 'test-editor-k
 const llmOrigin = 'https://llm.example.test';
 
 /** Pythonの代わりにローカルモデルの役をする。OCRは平文の欄に打たれた秘密の値も読んでしまう前提にする。 */
-const fakeModel = `#!/usr/bin/env node
+const fakeModel = `#!/usr/bin/env bun
 const fs = require('node:fs');
 const path = require('node:path');
 const [, , , task] = process.argv;

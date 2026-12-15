@@ -143,7 +143,7 @@ export async function localModel(config: Config, task: string, model: string, in
   timeoutMs = 12 * 60_000): Promise<unknown> {
   const python = task.endsWith('-mlx') ? config.mlxPython : config.python;
   if (!python) throw new Problem(503, 'ローカル推論用のPythonが設定されていません。');
-  const script = fileURLToPath(new URL('../../models/infer.py', import.meta.url));
+  const script = fileURLToPath(new URL('../models/infer.py', import.meta.url));
   const result = await run(python, [script, task, model], {
     input: JSON.stringify(input), signal, timeoutMs,
     env: { ...process.env, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1',

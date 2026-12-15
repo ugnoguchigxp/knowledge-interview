@@ -1,0 +1,11 @@
+# Docker Compose用の.envをローカルのアプリやテストに読み込まない。
+env = false
+
+[run]
+# tsc、Vite、Biome の Node 向け shebang も Bun で実行する。
+bun = true
+
+[test]
+root = "./test"
+preload = ["./test/setup.js"]
+coveragePathIgnorePatterns = ["test/**"]

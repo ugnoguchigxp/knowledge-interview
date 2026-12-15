@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Value } from 'typebox/value';
 import type { Evidence, Keyframe, KnowledgeItem } from '../src/contracts.js';
-import { annotationProblems, annotationSchema, emptyAnnotation, evalRoot, mediaFile, seconds, us, type Annotation } from './eval/corpus.js';
+import { annotationProblems, annotationSchema, emptyAnnotation, evalRoot, mediaFile, repoRoot, seconds, us, type Annotation } from './eval/corpus.js';
 import {
   cer, compare, contentHash, matchKnowledge, parseImagesSent, parseInputTokens, scoreScenario, stageSeconds, summary, support, textInSpan, worstOf,
   type RunOutput,
@@ -68,6 +68,7 @@ test('clock values and spans read as seconds and microseconds', () => {
 });
 
 test('the corpus must live outside the repository', () => {
+  assert.equal(repoRoot, process.cwd());
   assert.throws(() => evalRoot({ KI_EVAL_DIR: '/repo/eval' }, '/repo'), /リポジトリの外/);
   assert.throws(() => evalRoot({ KI_EVAL_DIR: '/repo' }, '/repo'), /リポジトリの外/);
   assert.equal(evalRoot({ KI_EVAL_DIR: '/data/ki-eval' }, '/repo'), '/data/ki-eval');

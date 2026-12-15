@@ -14,20 +14,20 @@
 APIを起動せずに、Webと同じデータと処理を使えます。`new` と `import` の出力に含まれるIDを後続コマンドに指定します。
 
 ~~~sh
-pnpm ki new "設備保全"
-pnpm ki import PROJECT_ID interview.mp4 --consent --mode Fast
-pnpm ki work
-pnpm ki assets PROJECT_ID
-pnpm ki analyze ASSET_ID --mode Balanced --scope visual --start 20 --end 60
-pnpm ki work
-pnpm ki status JOB_ID
-pnpm ki export ASSET_ID zip review.zip --audience review
-pnpm ki search "点灯"
-pnpm ki import PROJECT_ID meeting.vtt --consent
-pnpm ki transcript ASSET_ID teams-transcript.docx
-pnpm ki speakers ASSET_ID
-pnpm ki participants PROJECT_ID
-pnpm ki learning PROJECT_ID dialogue dialogue.jsonl --participant PARTICIPANT_ID
+bun run ki new "設備保全"
+bun run ki import PROJECT_ID interview.mp4 --consent --mode Fast
+bun run ki work
+bun run ki assets PROJECT_ID
+bun run ki analyze ASSET_ID --mode Balanced --scope visual --start 20 --end 60
+bun run ki work
+bun run ki status JOB_ID
+bun run ki export ASSET_ID zip review.zip --audience review
+bun run ki search "点灯"
+bun run ki import PROJECT_ID meeting.vtt --consent
+bun run ki transcript ASSET_ID teams-transcript.docx
+bun run ki speakers ASSET_ID
+bun run ki participants PROJECT_ID
+bun run ki learning PROJECT_ID dialogue dialogue.jsonl --participant PARTICIPANT_ID
 ~~~
 
 `ki work` は待機中のジョブを1件実行します。CLIだけでバッチ処理を進めるときに使います。`--scope` は `all`、`audio`、`visual`、`knowledge`、`alignment`。`retry JOB_ID` で中断箇所から再試行し、`cancel JOB_ID` でキャンセルできます。

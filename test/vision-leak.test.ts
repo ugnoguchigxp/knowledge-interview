@@ -21,7 +21,7 @@ const keys = { owner: 'test-owner-key-length-0123456789', editor: 'test-editor-k
 const llmOrigin = 'https://llm.example.test';
 
 /** ローカルモデルの役。OCRは、READS_VALUE が 1 なら画像の中の値を読み取れた前提にする。 */
-const fakeModel = (readsValue: boolean) => `#!/usr/bin/env node
+const fakeModel = (readsValue: boolean) => `#!/usr/bin/env bun
 const fs = require('node:fs');
 const path = require('node:path');
 const [, , , task] = process.argv;

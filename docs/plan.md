@@ -20,13 +20,13 @@ Knowledge Interview単体で、取り込みから成果物の参照までをロ�
 
 | 領域 | 採用方針 |
 | --- | --- |
-| 開発環境 | Node.js 24 LTS、TypeScript、pnpm workspaces。Nodeと依存パッケージのバージョンを固定する。[Node.jsのリリース状況](https://nodejs.org/en/about/previous-releases) |
+| 開発環境 | Bun 1.4.4、TypeScript、Bun workspaces。Bunの版は `package.json`、依存パッケージの版は `bun.lock` で管理する。[Bunのパッケージ管理](https://bun.com/docs/pm/cli/install) |
 | Web | React、Vite、Tailwind CSSとshadcn/ui。HTML Video/Audioで再生し、波形にwavesurfer.js、資料編集にTiptapのオープンソース部分を使う。[Vite](https://vite.dev/guide/) [Tiptap Editor](https://tiptap.dev/docs/editor/getting-started/overview) |
 | APIと型 | Fastify 5、TypeBox、JSON Schema。Web・API・Worker・CLIで型とスキーマを共有し、外部入力とモデル出力を実行時に検証する。アップロードは `@fastify/multipart` で一時ファイルへ流す。[FastifyのType Provider](https://github.com/fastify/fastify-type-provider-typebox#usage) [Fastify Multipart](https://github.com/fastify/fastify-multipart) |
-| 永続化と非同期処理 | SQLite、better-sqlite3、ローカルファイルストレージ。APIとWorkerは別プロセスで同じSQLiteを使い、WALと短いトランザクションでジョブを管理する。進捗はSSEで通知する。ネイティブ依存のビルド手順と推奨バイナリを配布環境ごとに確認する。[better-sqlite3](https://github.com/WiseLibs/better-sqlite3#installation) [pnpmのビルド設定](https://pnpm.io/10.x/settings#onlybuiltdependencies) |
+| 永続化と非同期処理 | SQLite、better-sqlite3、ローカルファイルストレージ。APIとWorkerは別プロセスで同じSQLiteを使い、WALと短いトランザクションでジョブを管理する。進捗はSSEで通知する。ネイティブ依存のビルド手順と推奨バイナリを配布環境ごとに確認する。[better-sqlite3](https://github.com/WiseLibs/better-sqlite3#installation) [Bunの依存スクリプト設定](https://bun.com/docs/pm/lifecycle) |
 | メディア | FFmpeg・FFprobeを引数配列で起動する。音声抽出、閲覧用動画、フレーム抽出、クリップ生成、時刻取得はこの組み合わせで始める。局所変化や画質評価に必要な画像処理はOpenCV等のアダプタを比較して採用する。[FFmpeg](https://ffmpeg.org/ffmpeg.html) [FFprobe](https://ffmpeg.org/ffprobe.html) |
 | 出力 | エスケープ処理を備えたテンプレートでHTML・Markdownを生成し、PDFはPlaywrightのChromium、DOCXは `docx`、Knowledge PackageはZIPのストリーミング生成を使う。[PlaywrightのPDF出力](https://playwright.dev/docs/api/class-page#page-pdf) [docx](https://github.com/dolanmiu/docx) |
-| 検証 | `tsc`、Node.jsのテストランナー、Fastify `inject`、Playwright。実モデルの品質評価には版を固定したデータと設定を使う。[Fastifyのテストガイド](https://fastify.dev/docs/latest/Guides/Testing/) |
+| 検証 | `tsc`、Bunのテストランナー、Fastify `inject`、Playwright。実モデルの品質評価には版を固定したデータと設定を使う。[Fastifyのテストガイド](https://fastify.dev/docs/latest/Guides/Testing/) |
 
 APIとCLIは共通処理を呼び出す。取り込み、音声認識、フレーム抽出、証拠選定、知識抽出、出力はAPIとCLIから個別にも実行でき、Workerが依存解決と再試行を管理する。SQLiteとメディアはAPI・Workerと同じホストのローカルディスクに置く。SQLiteには知識・時刻・ジョブ・履歴を保存し、原本、プロキシ、画像、波形などはファイルとして管理する。[SQLite WAL](https://www.sqlite.org/wal.html)
 

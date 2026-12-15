@@ -70,6 +70,7 @@ let work = '';
 let project = '';
 let isolatedTmp = '';
 let originalTmp: string | undefined;
+let isolatedRuntime = false;
 let input: ComposeInput;
 
 const sha = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -134,6 +135,11 @@ before(async () => {
   await mkdir(isolatedTmp);
   originalTmp = process.env.TMPDIR;
   process.env.TMPDIR = isolatedTmp;
+  // LinuxコンテナーではPulseAudioがソケット用ディレクトリをTMPDIRに作るため、描画の一時ファイルと分ける。
+  if (process.platform === 'linux' && process.env.XDG_RUNTIME_DIR === undefined) {
+    process.env.XDG_RUNTIME_DIR = await mkdtemp(join(work, 'xdg-'));
+    isolatedRuntime = true;
+  }
   project = join(work, 'project');
   await mkdir(join(project, 'media'), { recursive: true });
   const make = (args: string[]) => assert.equal(spawnSync(config.ffmpeg, ['-y', '-v', 'error', ...args], { encoding: 'utf8' }).status, 0);
@@ -146,8 +152,10 @@ before(async () => {
 });
 
 after(async () => {
+  if (!work) return;
+  if (isolatedRuntime) delete process.env.XDG_RUNTIME_DIR;
   if (originalTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = originalTmp;
-  if (work) await rm(work, { recursive: true, force: true });
+  await rm(work, { recursive: true, force: true });
 });
 
 test('renderBrowserPath prefers KI_RENDER_BROWSER and returns null for a missing file', async () => {
@@ -167,7 +175,7 @@ test('renderBrowserPath prefers KI_RENDER_BROWSER and returns null for a missing
   }
 });
 
-test('renders a 1080p 30fps MP4 with matching length, without fetching web fonts', { skip }, async () => {
+test('renders a 1080p 30fps MP4 with matching length, without fetching web fonts', { skip, timeout: 300_000 }, async () => {
   const out = join(work, 'out.mp4');
   const progress: number[] = [];
   const { value: result, output } = await captured(() => renderVideo(config, project, out, { fps, quality: 'standard' },
@@ -216,7 +224,7 @@ test('a range renders only those frames', { skip }, async () => {
   assert.ok(Math.abs(probe.durationUs - 1_000_000) <= 1e6 / fps);
 });
 
-test('stills are identical in any order and match the same frame of a full render', { skip }, async () => {
+test('stills are identical in any order and match the same frame of a full render', { skip, timeout: 300_000 }, async () => {
   const frames = [15, 75, 96];
   const at = (frame: number) => Math.round(frame * 1e6 / fps);
   const stills = join(work, 'stills');

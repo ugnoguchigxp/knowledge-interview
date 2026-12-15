@@ -12,7 +12,7 @@ import { groupKey, Store } from '../src/store.js';
 import { hasJapaneseAudio, hasWhisper, multipart, syntheticInput, temporary, testConfig } from './fixtures.js';
 
 test('actual FFmpeg and Whisper connect media, evidence, versions, approval and exports', {
-  skip: !hasJapaneseAudio() || !hasWhisper() ? 'pnpm setup:whisper and Japanese fixture audio are required' : false,
+  skip: !hasJapaneseAudio() || !hasWhisper() ? 'bun run setup:whisper and Japanese fixture audio are required' : false,
   timeout: 150_000,
 }, async (t) => {
   const temp = await temporary();

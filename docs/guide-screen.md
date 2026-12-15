@@ -29,14 +29,14 @@ page.on('framenavigated', (frame) => {
 ~~~
 
 ~~~sh
-pnpm ki import PROJECT_ID screen.mp4 --consent --mode Balanced --capture screen --navigation navigation.json
-pnpm ki work
-pnpm ki secret set PROJECT_ID SALES_PASSWORD --origin https://staging.example.com --password-only
-pnpm ki verify-origins PROJECT_ID https://staging.example.com
-pnpm ki scenarios ASSET_ID
-pnpm ki verify SCENARIO_ID --param BASE_URL=https://staging.example.com --param SALES_USER=taro
-pnpm ki work
-pnpm ki scenario-export SCENARIO_ID scenario.zip --audience approved
+bun run ki import PROJECT_ID screen.mp4 --consent --mode Balanced --capture screen --navigation navigation.json
+bun run ki work
+bun run ki secret set PROJECT_ID SALES_PASSWORD --origin https://staging.example.com --password-only
+bun run ki verify-origins PROJECT_ID https://staging.example.com
+bun run ki scenarios ASSET_ID
+bun run ki verify SCENARIO_ID --param BASE_URL=https://staging.example.com --param SALES_USER=taro
+bun run ki work
+bun run ki scenario-export SCENARIO_ID scenario.zip --audience approved
 ~~~
 
 出力したZIPは展開して `npm i` の後、`KI_PARAM_<NAME>` と `KI_SECRET_<NAME>`（またはOSの資格情報ストア）を設定して `npx playwright test` で実行します。`KI_HEADED=1` で画面を表示し、人への依頼に応じられます。設計は[画面操作の習得 実装計画](screen-operation-plan.md)と[API](screen-operation-api.md)を参照してください。

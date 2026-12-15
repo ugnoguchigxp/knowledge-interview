@@ -2,12 +2,13 @@
 
 Knowledge Interview 本体のソースコードは [MIT License](../LICENSE) です。以下の依存物・モデルはそれぞれのライセンスに従います。
 
-利用した配布元と、配布物に同梱するかどうかを記録します。依存ライブラリの解決結果と版は `pnpm-lock.yaml`、macOS向けPythonの解決結果は `models/requirements-macos-arm64.lock` にあります。
+利用した配布元と、配布物に同梱するかどうかを記録します。依存ライブラリの解決結果と版は `bun.lock`、macOS向けPythonの解決結果は `models/requirements-macos-arm64.lock` にあります。
 
 ## アプリと推論ランタイム
 
 | 対象 | ライセンスと扱い |
 | --- | --- |
+| Bun | 依存管理、アプリの実行、テストに使い、Dockerイメージにも含めます。再配布時はJavaScriptCoreを含む同梱ライブラリごとの条件を[Bunのライセンス一覧](https://github.com/oven-sh/bun/blob/main/LICENSE.md)で確認します。 |
 | Node.js、TypeScript、React、Vite | Node.jsはMITを中心とする構成、TypeScriptはApache-2.0、React・ViteはMIT。成果物を配布する場合は配布元のNOTICEや同梱依存を確認します。[Node.js](https://github.com/nodejs/node/blob/main/LICENSE) [TypeScript](https://github.com/microsoft/TypeScript/blob/main/LICENSE.txt) [React](https://github.com/facebook/react/blob/main/LICENSE) [Vite](https://github.com/vitejs/vite/blob/main/LICENSE) |
 | Fastify、multipart、static、TypeBox | インストール済みパッケージの宣言はMIT。版はロックファイルに記録します。[Fastify](https://github.com/fastify/fastify/blob/main/LICENSE) [TypeBox](https://github.com/sinclairzx81/typebox) |
 | better-sqlite3、SQLite | better-sqlite3はMIT、SQLite本体はパブリックドメインとして公開されています。[better-sqlite3](https://github.com/WiseLibs/better-sqlite3) [SQLite](https://www.sqlite.org/copyright.html) |

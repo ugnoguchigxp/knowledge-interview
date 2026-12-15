@@ -43,40 +43,43 @@ Teamsの録画や文字起こしから、複数の会議にわたる発言を人
 
 ## 導入
 
-Node.js 24、pnpm 10、FFmpeg、FFprobe、CMake、C/C++コンパイラを用意します。以下の手順はmacOS（arm64）で検証しています。
+[Bun 1.4.4](https://bun.com/docs/installation)、FFmpeg、FFprobe、CMake、C/C++コンパイラを用意します。以下の手順はmacOS（arm64）で検証しています。
 
 ~~~sh
-pnpm install --frozen-lockfile
-pnpm setup:whisper
-pnpm build
+bun install --frozen-lockfile
+bun run setup:whisper
 ~~~
 
-`pnpm setup:whisper` はwhisper.cpp v1.9.6をビルドし、多言語モデルのsmall q5_1を取得・検証します。保存先は `.ki/models` です。標準構成ではセットアップ後、オフラインで文字起こしができます。
+`bun run setup:whisper` はwhisper.cpp v1.9.6をビルドし、多言語モデルのsmall q5_1を取得・検証します。保存先は `.ki/models` です。標準構成ではセットアップ後、オフラインで文字起こしができます。
 
-PDFを出力するには、ChromeまたはPlaywrightのChromiumと日本語フォントが必要です。Linuxでは `pnpm exec playwright install chromium` でChromiumを導入できます。
+既存のpnpm環境を切り替える場合は、アプリを停止し、`node_modules` と `web/node_modules` をプロジェクトの外に退避してから `bun install --frozen-lockfile` を実行します。`.ki` のデータと導入済みのWhisperはそのまま使えます。
+
+PDFを出力するには、ChromeまたはPlaywrightのChromiumと日本語フォントが必要です。Linuxでは `bun run playwright install chromium` でChromiumを導入できます。
 
 ### 起動
 
+プロジェクトのルートで次のコマンドを実行すると、Web画面をビルドし、APIとワーカーをまとめて起動します。BunがTypeScriptを直接実行します。
+
 ~~~sh
-pnpm start:all
+bun run dev
 ~~~
 
 [http://127.0.0.1:4318](http://127.0.0.1:4318) を開き、「新規プロジェクト」から始めます。利用の同意を得た動画や音声を取り込むと解析が始まります。データの保存先は既定で `.ki` です。
 
-APIとワーカーを別々に起動する場合は、同じフォルダーと環境変数を使い、2つのターミナルで `pnpm start` と `pnpm worker` を実行します。Dockerやバックアップについては[運用ガイド](docs/operations.md)を参照してください。
+Web画面をビルド済みなら `bun run start:all` ですぐに起動できます。APIとワーカーを別々に起動する場合は、同じフォルダーと環境変数を使い、2つのターミナルで `bun run start` と `bun run worker` を実行します。Dockerやバックアップについては[運用ガイド](docs/operations.md)を参照してください。
 
 ## CLI
 
-APIを起動せずに、Web画面と同じデータを扱えます。`PROJECT_ID` は `new` が返す `id`、`ASSET_ID` は `import` が返す `assetId` に置き換えます。`--consent` は素材の利用に同意を得た場合に指定します。
+APIを起動せずに、Web画面と同じデータを扱えます。CLIはインストール後、ビルドせずに使えます。`PROJECT_ID` は `new` が返す `id`、`ASSET_ID` は `import` が返す `assetId` に置き換えます。`--consent` は素材の利用に同意を得た場合に指定します。
 
 ~~~sh
-pnpm ki new "設備保全"
-pnpm ki import PROJECT_ID interview.mp4 --consent --mode Fast
-pnpm ki work
-pnpm ki export ASSET_ID zip review.zip --audience review
+bun run ki new "設備保全"
+bun run ki import PROJECT_ID interview.mp4 --consent --mode Fast
+bun run ki work
+bun run ki export ASSET_ID zip review.zip --audience review
 ~~~
 
-`pnpm ki work` は待機中のジョブを1件処理します。上の例ではレビュー用のZIPを作ります。知識を承認した後は、`pnpm ki search "圧力計"` で検索できます。
+`bun run ki work` は待機中のジョブを1件処理します。上の例ではレビュー用のZIPを作ります。知識を承認した後は、`bun run ki search "圧力計"` で検索できます。
 
 ## 画面デザイン案
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
 import test from 'node:test';
 import { defaultSpecs, supervise, workerCount, type ChildSpec } from '../src/start-all.js';
 
@@ -133,8 +134,8 @@ test('KI_WORKERS の解釈と既定の子プロセス', () => {
   const env = { KI_DATA_DIR: '/data', KI_WORKERS: '2' };
   const specs = defaultSpecs(env);
   assert.deepEqual(specs.map((spec) => spec.name), ['server', 'worker-1', 'worker-2']);
-  assert.match(specs[0]!.args[0]!, /server\.js$/);
-  assert.match(specs[1]!.args[0]!, /worker\.js$/);
+  assert.equal(realpathSync(specs[0]!.args[0]!), realpathSync('src/server.ts'));
+  assert.equal(realpathSync(specs[1]!.args[0]!), realpathSync('src/worker.ts'));
   assert.ok(specs.every((spec) => spec.env === env && spec.command === process.execPath));
   assert.deepEqual(defaultSpecs({}).map((spec) => spec.name), ['server', 'worker']);
 });

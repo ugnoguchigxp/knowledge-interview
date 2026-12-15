@@ -22,13 +22,13 @@
 ## CLI
 
 ~~~sh
-pnpm ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID
-pnpm ki presentation lint PRESENTATION_ID
-pnpm ki presentation still PRESENTATION_ID --at 5 still.png
-pnpm ki render PRESENTATION_ID --audience review
-pnpm ki work
-pnpm ki render-status RENDER_ID
-pnpm ki presentation export RENDER_ID package.zip
+bun run ki presentation new PROJECT_ID --title "設備点検の基本" --items ITEM_ID,ITEM_ID
+bun run ki presentation lint PRESENTATION_ID
+bun run ki presentation still PRESENTATION_ID --at 5 still.png
+bun run ki render PRESENTATION_ID --audience review
+bun run ki work
+bun run ki render-status RENDER_ID
+bun run ki presentation export RENDER_ID package.zip
 ~~~
 
 ## 設定

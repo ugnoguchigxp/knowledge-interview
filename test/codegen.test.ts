@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { generateProject, generateSpec, lintScenario, locatorExpression, scenarioSlug, type CodegenOptions } from '../src/codegen.js';
 import type { ScenarioBody, Step } from '../src/contracts.js';
@@ -15,7 +14,7 @@ const options: CodegenOptions = {
   secrets: [{ name: 'SALES_PASSWORD', kind: 'secret', origins: ['http://demo.ki.test'], passwordOnly: true }],
   audience: 'approved', generatedAt: '2026-12-12T00:00:00.000Z',
 };
-const runtimeFile = resolve(dirname(fileURLToPath(import.meta.url)), '../../runtime/ki-runtime.ts');
+const runtimeFile = new URL('../runtime/ki-runtime.ts', import.meta.url);
 const withTime = (body: ScenarioBody): ScenarioBody => ({
   ...body, steps: body.steps.map((s, i) => ({ ...s, span: { startUs: 12_300_000 + i * 1_000_000, endUs: 13_000_000 + i * 1_000_000 } })),
 });
@@ -221,7 +220,10 @@ test('screen-derived strings cannot break out of literals or comments', async ()
 function runPlaywright(cwd: string, config: string, env: NodeJS.ProcessEnv) {
   const cli = resolve('node_modules/@playwright/test/cli.js');
   return new Promise<{ code: number | null; output: string }>((done) => {
-    const child = spawn(process.execPath, [cli, 'test', '--config', config], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Bunの並列テスト用の値を渡すと、独立したPlaywright TestがJest内での実行と誤認する。
+    const childEnv = { ...process.env, ...env };
+    delete childEnv.JEST_WORKER_ID;
+    const child = spawn(process.execPath, [cli, 'test', '--config', config], { cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
@@ -237,7 +239,7 @@ async function installDemoShim(project: string, chromium: string | undefined) {
   const shim = join(project, 'node_modules/@playwright/test');
   await mkdir(shim, { recursive: true });
   const real = resolve('node_modules/@playwright/test/index.js');
-  const demo = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), 'screen/demo.js')).href;
+  const demo = new URL('./screen/demo.ts', import.meta.url).href;
   await writeFile(join(shim, 'package.json'), JSON.stringify({ name: '@playwright/test', main: 'index.js' }));
   await writeFile(join(shim, 'index.js'), [
     `const real = require(${JSON.stringify(real)});`,
@@ -262,7 +264,7 @@ async function generated(t: test.TestContext, body: ScenarioBody) {
   const config = testConfig(temp.path);
   const project = await mkdtemp(join(tmpdir(), 'ki-gen-'));
   t.after(() => rm(project, { recursive: true, force: true }));
-  const runtime = await readFile(runtimeFile, 'utf8').catch(() => readFile(resolve('runtime/ki-runtime.ts'), 'utf8'));
+  const runtime = await readFile(runtimeFile, 'utf8');
   for (const file of generateProject(body, options, runtime)) {
     await mkdir(dirname(join(project, file.path)), { recursive: true });
     await writeFile(join(project, file.path), file.content);

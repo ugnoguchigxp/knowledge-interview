@@ -347,17 +347,17 @@ try {
       break;
     }
     default:
-      process.stdout.write('pnpm ki new <name>\npnpm ki projects | assets <project>\npnpm ki import <project> <file> --consent\n'
-        + 'pnpm ki work | analyze <asset> --scope <all|audio|visual|knowledge|alignment>\n'
-        + 'pnpm ki status|retry|cancel <job>\npnpm ki export <asset> <format> <file> --audience review\npnpm ki search <query>\n'
-        + 'pnpm ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
-        + 'pnpm ki secret set <project> <NAME> [--kind secret|sensitive] [--origin URL]... [--password-only] (値は標準入力) | secret list <project>\n'
-        + 'pnpm ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
-        + 'pnpm ki record <project> <URL>\n'
-        + 'pnpm ki transcript <asset> <teams.vtt|docx> | speakers <asset> | participants <project>\n'
-        + 'pnpm ki learning <project> <corpus|dialogue|profiles> <file.jsonl> [--participant <id>]\n'
-        + 'pnpm ki presentation new|list|show|edit|save|lint|still|check|approve|rewrite|export … | render <presentation> --audience review|approved\n'
-        + 'pnpm ki render-status <render> | publish-consent <participant> [--face] [--voice] --note <text>\n');
+      process.stdout.write('bun run ki new <name>\nbun run ki projects | assets <project>\nbun run ki import <project> <file> --consent\n'
+        + 'bun run ki work | analyze <asset> --scope <all|audio|visual|knowledge|alignment>\n'
+        + 'bun run ki status|retry|cancel <job>\nbun run ki export <asset> <format> <file> --audience review\nbun run ki search <query>\n'
+        + 'bun run ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
+        + 'bun run ki secret set <project> <NAME> [--kind secret|sensitive] [--origin URL]... [--password-only] (値は標準入力) | secret list <project>\n'
+        + 'bun run ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
+        + 'bun run ki record <project> <URL>\n'
+        + 'bun run ki transcript <asset> <teams.vtt|docx> | speakers <asset> | participants <project>\n'
+        + 'bun run ki learning <project> <corpus|dialogue|profiles> <file.jsonl> [--participant <id>]\n'
+        + 'bun run ki presentation new|list|show|edit|save|lint|still|check|approve|rewrite|export … | render <presentation> --audience review|approved\n'
+        + 'bun run ki render-status <render> | publish-consent <participant> [--face] [--voice] --note <text>\n');
   }
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : '実行できませんでした。') + '\n');

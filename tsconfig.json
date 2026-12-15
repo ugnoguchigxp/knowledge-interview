@@ -5,13 +5,10 @@
     "moduleResolution": "NodeNext",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["node"],
-    "outDir": "dist",
-    "rootDir": ".",
     "strict": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "noEmitOnError": true,
-    "sourceMap": true
+    "noEmit": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "runtime/**/*.ts"]
 }

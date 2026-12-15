@@ -15,7 +15,9 @@ const video: MediaInfo = {
 };
 
 /** 埋め込みの代わりに、文字列「警報」を含む候補へ高い点を返す偽のPython。 */
-const fakeModel = `#!/usr/bin/env node
+const fakeModel = `#!/usr/bin/env bun
+const fs = require('node:fs');
+if (fs.realpathSync(process.argv[2]) !== fs.realpathSync('models/infer.py')) throw new Error('Unexpected model adapter');
 let input = '';
 process.stdin.on('data', (chunk) => { input += chunk; });
 process.stdin.on('end', () => {

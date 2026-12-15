@@ -13,7 +13,7 @@
       "!web/dist",
       "!.ki",
       "!test/screen-fixtures/golden",
-      "!pnpm-lock.yaml"
+      "!bun.lock"
     ]
   },
   "formatter": {

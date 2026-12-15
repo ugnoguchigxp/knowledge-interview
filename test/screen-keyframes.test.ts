@@ -221,11 +221,7 @@ const FRAME_COLOR = [0x16, 0x18, 0x1d];
 
 async function analyze(body: ScenarioBody, name: string): Promise<Analysis> {
   // 会議ツールの枠つき（共有範囲 x=60,y=120,1280x720）。枠の色は、共有範囲の外にだけ写る
-  // 録画の開始が遅れると、先頭の操作が映像より前になり、正解の時刻が0に潰れる（screen-record.test.ts の既知の不安定さ）。撮り直す。
-  let recording = await recordDemo({ config, dir: workspace.path, body, name, variant: { frame: true, cursor: false } });
-  for (let attempt = 1; attempt < 5 && recording.truth.some((entry) => entry.startUs <= 0 || entry.endUs <= entry.startUs); attempt++) {
-    recording = await recordDemo({ config, dir: workspace.path, body, name, variant: { frame: true, cursor: false } });
-  }
+  const recording = await recordDemo({ config, dir: workspace.path, body, name, variant: { frame: true, cursor: false } });
   assert.ok(recording.truth.every((entry) => entry.startUs > 0 && entry.endUs > entry.startUs), '録画の正解の時刻が映像に合わない');
   const info = await inspectMedia(config, recording.video);
   const sample = await sampleScreen(config, recording.video, info, { roi: recording.roi });

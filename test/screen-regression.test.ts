@@ -6,7 +6,7 @@
  * test/screen-fixtures/golden/*.json に保存した期待値と完全に比較する。FFmpegに依存する期待値（synthetic-video, steps）は
  * 作成時の版を generatedWith.ffmpeg に持ち、実行中のFFmpegの主版が違うときだけ、構造は完全一致・数値は許容幅つきで比べる。
  * しきい値などの調整で出力が変わると、ここが差分つきで失敗する。意図した変更なら、差分を確かめたうえで
- * `UPDATE_GOLDEN=1 node --test dist/test/screen-regression.test.js` で期待値を作り直す。
+ * `UPDATE_GOLDEN=1 bun test ./test/screen-regression.test.ts` で期待値を作り直す。
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

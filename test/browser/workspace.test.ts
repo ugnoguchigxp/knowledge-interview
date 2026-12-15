@@ -14,7 +14,7 @@ import { eventually, testProcesses } from './processes.js';
 
 const live = process.env.KI_TEST_LIVE_SERVER === '1';
 test('Chrome reviews and approves real analysis, then opens the offline package ' + (live ? '(live HTTP)' : '(in-memory HTTP)'), {
-  skip: !hasJapaneseAudio() || !hasWhisper() ? 'pnpm setup:whisper and Japanese fixture audio are required' : false,
+  skip: !hasJapaneseAudio() || !hasWhisper() ? 'bun run setup:whisper and Japanese fixture audio are required' : false,
   timeout: 180_000,
 }, async (t) => {
   const temp = await temporary();

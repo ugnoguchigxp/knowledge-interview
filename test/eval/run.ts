@@ -1,11 +1,11 @@
 /**
  * 実素材の評価。
- *   pnpm eval prepare                     素材のハッシュ・長さを確かめ、正解の雛形を作り、正解の形式を検査する
- *   pnpm eval run [--mode Fast] [--profile local] [--only a,b] [--split tune|holdout|all] [--note 説明]
+ *   bun run eval prepare                     素材のハッシュ・長さを確かめ、正解の雛形を作り、正解の形式を検査する
+ *   bun run eval run [--mode Fast] [--profile local] [--only a,b] [--split tune|holdout|all] [--note 説明]
  *                                         --profile は profiles/<名前>.env のモデル設定（KEY=VALUE）を読み込む
  *                                         解析・出力・承認・検索を実行して採点し、前回の同じモードと比べる
- *   pnpm eval score [RUN_ID]              正解や人の判定を直したあと、実行し直さずに採点し直す（既定は最新の実行）
- *   pnpm eval summarize RUN_ID...         同じ条件の複数回の実行から、シナリオと指標ごとの最悪の値（最小。小さいほど良い指標は最大）を出す
+ *   bun run eval score [RUN_ID]              正解や人の判定を直したあと、実行し直さずに採点し直す（既定は最新の実行）
+ *   bun run eval summarize RUN_ID...         同じ条件の複数回の実行から、シナリオと指標ごとの最悪の値（最小。小さいほど良い指標は最大）を出す
  */
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -128,7 +128,7 @@ function environment(config: Config) {
     visionModel: config.visionModel ?? null, alignmentModel: config.alignmentModel ?? null, ocrModel: config.ocrModel ?? null,
     diarizationModel: config.diarizationModel ?? null, embeddingModel: config.embeddingModel ?? null,
     llmModel: config.llmModel ?? null, knowledgeModel: config.knowledgeModel ?? null,
-    platform: process.platform + '/' + process.arch, node: process.version, cpus: availableParallelism(), memoryBytes: totalmem(),
+    platform: process.platform + '/' + process.arch, bun: process.versions.bun, cpus: availableParallelism(), memoryBytes: totalmem(),
   };
 }
 
@@ -331,7 +331,7 @@ async function scoreRun(runId: string) {
 
 /** 同じ条件の複数回の実行から、シナリオと指標ごとの最悪の値を出す（受け入れは3回の最小値で判定する）。 */
 async function summarize(runIds: string[]) {
-  if (!runIds.length) throw new Error('使い方: pnpm eval summarize RUN_ID...');
+  if (!runIds.length) throw new Error('使い方: bun run eval summarize RUN_ID...');
   const manifest = await loadManifest();
   const metas = new Map<string, { mode?: string; profile?: string; scenarios?: string[] }>();
   for (const runId of runIds) {
@@ -443,7 +443,7 @@ try {
   else if (command === 'run') await runAll();
   else if (command === 'score') await scoreRun(positionals[0] ?? await latestRun());
   else if (command === 'summarize') await summarize(positionals);
-  else process.stdout.write('使い方: pnpm eval prepare | run [--mode Fast] [--profile 名前] [--only a,b] [--split tune|holdout|all] [--note 説明] | score [RUN_ID] | summarize RUN_ID...\n評価の場所: ' + root + '\n');
+  else process.stdout.write('使い方: bun run eval prepare | run [--mode Fast] [--profile 名前] [--only a,b] [--split tune|holdout|all] [--note 説明] | score [RUN_ID] | summarize RUN_ID...\n評価の場所: ' + root + '\n');
 } catch (error) {
   process.stderr.write((error instanceof Error ? error.message : String(error)) + '\n');
   process.exitCode = 1;
