@@ -1,4 +1,4 @@
-import { setStepValue } from '../../../src/scenario-parameters.js';
+import { setStepValue, updateInput } from '../../../src/scenario-parameters.js';
 import { useState } from 'react';
 import { stepActions, stepSources } from '../../../src/contracts.js';
 import type { Segment } from '../../../src/contracts.js';
@@ -13,7 +13,7 @@ export function StepFields({ step, label, onChange, detail, segments, secrets, p
 }) {
   const patch = (next: Partial<Step>) => onChange({ ...step, ...next });
   function changeAction(action: ActionName) {
-    const next: Step = { ...step, action };
+    const next = updateInput(step, { action });
     delete next.value; delete next.key;
     if (action === 'fill' || action === 'select' || action === 'upload') {
       next.value = step.value && step.value.kind !== 'human' ? step.value : { kind: 'literal', text: '' };
@@ -44,7 +44,7 @@ export function StepFields({ step, label, onChange, detail, segments, secrets, p
       onChange={(url) => patch({ url })} placeholder="/orders または https://…" />}
     {targetActions.includes(step.action) && <fieldset className="target-editor">
       <legend>{label} の対象</legend>
-      <TargetFields target={step.target ?? {}} onChange={(target) => patch({ target })} />
+      <TargetFields target={step.target ?? {}} onChange={(target) => onChange(updateInput(step, { target }))} />
       {step.target?.within?.length ? <p className="muted">範囲指定: {step.target.within.map(describeCore).join(' › ')}</p> : null}
       {step.target?.frame && <p className="muted">フレーム: {step.target.frame}</p>}
       {step.resolved && <div className="notice"><span>検証で採用した指定: {describeCore(step.resolved)}（コード生成では優先されます）</span>

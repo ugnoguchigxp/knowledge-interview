@@ -5,7 +5,7 @@ import { destructivePattern } from '../operation-safety.js';
 
 export type Check = { kind: Expectation['kind']; target?: Target; text?: string; empty?: boolean };
 export type Operation = {
-  action: 'navigate' | 'human' | 'fill' | 'press' | 'click' | 'assert' | 'wait';
+  action: 'navigate' | 'human' | 'fill' | 'press' | 'click' | 'assert' | 'wait' | 'select' | 'check' | 'uncheck' | 'skip';
   url?: string; target?: Target; value?: string; when?: Check; expect: Check[];
 };
 
@@ -24,19 +24,19 @@ export function bravePlan(body: ScenarioBody, parameters: Record<string, string>
   }
   const read = (v?: StepValue) => {
     if (v?.kind === 'literal') return v.text;
-    if (v?.kind === 'param' && Object.hasOwn(parameters, v.name) && parameters[v.name]) return parameters[v.name];
+    if (v?.kind === 'param' && Object.hasOwn(parameters, v.name) && parameters[v.name].trim()) return parameters[v.name];
     throw new Problem(422, 'Brave の検証に必要な値が未設定、または入力できない種類です。');
   };
   const check = (e: Expectation): Check => {
-    if (e.target?.frame || (!e.target && !['url', 'title', 'text'].includes(e.kind))) {
+    if (e.target?.frame || (!e.target && !['url', 'title', 'text', 'exactText'].includes(e.kind))) {
       throw new Problem(422, 'Brave で確認する対象を同一ページ内に指定してください。');
     }
     if (e.kind === 'result') {
       const result = resultCheck(e, read);
       return { kind: e.kind, target: e.target, ...result };
     }
-    const text = ['url', 'title', 'text', 'value', 'selected'].includes(e.kind) ? read(e.text) : undefined;
-    if (text === '' && e.kind !== 'value') throw new Problem(422, '空の期待条件は使用できません。');
+    const text = ['url', 'title', 'text', 'exactText', 'value', 'selected'].includes(e.kind) ? read(e.text) : undefined;
+    if (text !== undefined && !text.trim() && e.kind !== 'value') throw new Problem(422, '空の期待条件は使用できません。');
     return { kind: e.kind, target: e.target, text };
   };
   const first = body.steps[0];
@@ -52,10 +52,16 @@ export function bravePlan(body: ScenarioBody, parameters: Record<string, string>
 
   const operations = body.steps.map((step, index): Operation => {
     const { action } = step;
+    if (step.review?.state === 'excluded' && action === 'wait' && !step.destructive && !step.when && !step.expect.length) {
+      return { action: 'skip', expect: [] };
+    }
     const target = step.resolved ?? step.target;
     const common = { when: step.when && check(step.when), expect: step.expect.map(check) };
     const words = [step.intent, target?.name, target?.label, target?.text, target?.placeholder].join(' ');
-    if (step.destructive || (['click', 'press'].includes(action) &&
+    if (step.source === '未確認' || step.review?.state === 'open' || step.review?.state === 'later') {
+      throw new Problem(422, '手順 ' + (index + 1) + ' を確認してから実行してください。');
+    }
+    if (step.destructive || (['click', 'press', 'check', 'uncheck', 'select'].includes(action) &&
         (destructivePattern.test(words) || /保存|登録|更新|作成|公開|\b(save|create|update|publish|commit)\b/i.test(words)))) {
       throw new Problem(422, '手順 ' + (index + 1) + ' にデータを変更する可能性があるため Brave では実行できません。');
     }
@@ -66,8 +72,16 @@ export function bravePlan(body: ScenarioBody, parameters: Record<string, string>
       case 'human': case 'assert': case 'wait':
         if (common.expect.length) return { action, ...common };
         break;
+      case 'select': case 'check': case 'uncheck': {
+        const roles = action === 'select' ? ['combobox', 'listbox'] : action === 'check' ? ['checkbox', 'radio'] : ['checkbox'];
+        if (!target || target.frame || target.exact === false ||
+            !(target.label || target.testId || (target.name && roles.includes(target.role ?? ''))) ||
+            (target.role && !roles.includes(target.role))) break;
+        if (action === 'select') return { action, target, value: read(step.value), ...common };
+        return { action, target, ...common };
+      }
       case 'fill': case 'press':
-        if (!target || target.frame || (target.role && !['textbox', 'searchbox'].includes(target.role))) break;
+        if (!target || target.frame || (target.role && !['textbox', 'searchbox', 'spinbutton'].includes(target.role))) break;
         if (action === 'fill') return { action, target, value: read(step.value), ...common };
         if (step.key === 'Enter') return { action, target, ...common };
         break;

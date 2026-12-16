@@ -1,16 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { startAddress } from '../../../src/kt.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { operationRange, startAddress } from '../../../src/kt.js';
 import type { DraftProgress, DraftSetup, DraftStart, DraftTurn } from '../../../src/playwright-draft/protocol.js';
 import { assetUrl, clock, errorText, evidenceUrl, projectUrl, request, send, type Detail, type ScenarioItem } from '../client.js';
 
 type Props = {
-  setup: DraftSetup; detail: Detail; initialUrl: string; time: number; seek: (us: number) => void; disabled: boolean;
-  saved: (item: ScenarioItem) => void; timeline: () => void;
+  setup: DraftSetup; detail: Detail; items: ScenarioItem[]; initialUrl: string; time: number; seek: (us: number) => void; disabled: boolean;
+  queued: () => void; saved: (item: ScenarioItem) => void; timeline: () => void;
 };
 
-export function AutoDraft({ setup, detail, time, seek, initialUrl, disabled, saved, timeline }: Props) {
+export function AutoDraft({ setup, detail, items, time, seek, initialUrl, disabled, saved, timeline, queued }: Props) {
   const { asset } = detail;
   const endpoint = assetUrl(asset.id) + '/playwright';
+  const ranges = useMemo(() => {
+    const seen = new Set<string>();
+    return items.flatMap(item => {
+      const range = operationRange(item.draft.body, asset.info.durationUs);
+      if (!range) return [];
+      const key = range.startUs + '-' + range.endUs;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ ...range, key, title: item.draft.body.title }];
+    });
+  }, [items, asset.info.durationUs]);
   const [address, setUrl] = useState<string>();
   const url = address ?? initialUrl;
   const [goal, setGoal] = useState(setup.goal);
@@ -22,6 +33,7 @@ export function AutoDraft({ setup, detail, time, seek, initialUrl, disabled, sav
   const [login, setLogin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [recordError, setRecordError] = useState('');
   const current = useRef<string | null>(null);
   const mounted = useRef(false);
   const active = session && session.phase !== 'complete' && session.phase !== 'stopped';
@@ -89,7 +101,68 @@ export function AutoDraft({ setup, detail, time, seek, initialUrl, disabled, sav
       }
     } finally { setBusy(false); }
   }
-  return <section className="panel stack auto-draft" aria-label="Playwright の自動作成">
+  const range = (compare: boolean) => <details><summary>録画の範囲　{clock(from)} 〜 {clock(to)}{compare && '　·　' + frameCount + ' 枚'}</summary>
+          {!compare && ranges.length > 0 && <label>保存した操作手順と同じ範囲を選ぶ
+            <select disabled={busy} value={ranges.find(r => r.startUs === from && r.endUs === to)?.key ?? ''}
+              onChange={e => {
+                const r = ranges.find(entry => entry.key === e.target.value);
+                if (r) { setFrom(r.startUs); setTo(r.endUs); seek(r.startUs); }
+              }}>
+              <option value="" disabled>区間を選択</option>
+              {ranges.map(r => <option key={r.key} value={r.key}>{clock(r.startUs)} 〜 {clock(r.endUs)}　{r.title}</option>)}
+            </select>
+            <small>開始と終了の時刻だけを使い、操作と変数は録画から推定し直します。</small>
+          </label>}
+          {!!detail.lectures?.length && <label>レクチャーから選ぶ<select disabled={busy}
+            value={detail.lectures.find(l => l.startUs === from && l.endUs === to)?.id ?? ''}
+            onChange={e => {
+              const lecture = detail.lectures?.find(l => l.id === e.target.value);
+              if (lecture) { setFrom(lecture.startUs); setTo(lecture.endUs); seek(lecture.startUs); }
+            }}>
+            <option value="" disabled>作成する場面を選択</option>
+            {detail.lectures.map(l => <option key={l.id} value={l.id}>{clock(l.startUs)}　{l.title}</option>)}
+          </select></label>}
+          <p>入力から結果が表示されるまでの区間を選んでください。動画を止めた位置も使えます。</p>
+          {!compare && <div className="tools">
+            <label>開始（秒）<input type="number" step="any" min={0} max={asset.info.durationUs / 1e6}
+              value={from / 1e6} onChange={e => setFrom(Math.round(Number(e.target.value) * 1e6))} disabled={busy} /></label>
+            <label>終了（秒）<input type="number" step="any" min={0} max={asset.info.durationUs / 1e6}
+              value={to / 1e6} onChange={e => setTo(Math.round(Number(e.target.value) * 1e6))} disabled={busy} /></label>
+          </div>}
+          <div className="tools"><button type="button" onClick={() => setFrom(Math.round(time))}>現在位置を開始に</button>
+            <button type="button" onClick={() => setTo(Math.round(time))}>現在位置を終了に</button>
+            <button type="button" className="link" onClick={() => { setFrom(0); setTo(asset.info.durationUs); }}>全編に戻す</button></div>
+        </details>;
+  async function record() {
+    if (busy || disabled || to <= from) return;
+    setBusy(true); setRecordError('');
+    try {
+      await send(assetUrl(asset.id) + '/jobs', 'POST', {
+        scope: 'playwright', mode: 'Fast', ...(url.trim() && { startUrl: startAddress(url) }),
+        ...(from > 0 || to < asset.info.durationUs ? { section: { startUs: from, endUs: to } } : {}),
+      });
+      if (mounted.current) queued();
+    } catch (e) { setRecordError(errorText(e)); } finally { setBusy(false); }
+  }
+  return <>
+    {setup.recordingOcr && !active && <section className="panel stack auto-draft" aria-label="録画からの作成">
+      <div className="panel-heading"><h2>録画から Playwright を作成</h2>
+        <span className="badge">外部AIへの送信なし</span></div>
+      <p>画面の変化から操作を推定し、入力や選択を実行時に変更できる変数にします。ブラウザは開きません。</p>
+      <form className="stack" onSubmit={e => { e.preventDefault(); void record(); }}>
+        <label>録画の開始 URL（任意）<input type="url" maxLength={2000} autoComplete="off" value={url} disabled={busy}
+          onChange={e => { setUrl(e.target.value); setRecordError(''); }} placeholder="https://…"/></label>
+        {asset.info.durationUs > 60e6 && <small>長い録画では「録画の範囲」を1つの作業に絞ると、確認する場面を減らせます。</small>}
+        {range(false)}
+        {to <= from && <p role="alert">終了は開始より後にしてください。</p>}
+        <small>{setup.recordingOcr === 'macos' ? 'macOS の文字認識を使います。' : setup.recordingOcr === 'configured'
+          ? '端末内の文字認識を使います。' : '文字認識が未設定のため、対象の名前は録画を見ながら補ってください。'}
+          開始 URL は後から指定できます。接続の許可は変更しません。</small>
+        {recordError && <p role="alert" className="error-text">{recordError}</p>}
+        <button type="submit" className="primary" disabled={busy || disabled || to <= from}>変数付きの下書きを作成</button>
+      </form>
+    </section>}
+    {(setup.model || !setup.recordingOcr) && <section className="panel stack auto-draft" aria-label="Playwright の自動作成">
     <div className="panel-heading"><h2>実画面から Playwright を作成</h2>
       <span className="badge">{setup.model === 'mlx' ? '端末内の画像モデル' : setup.model ? '画像対応モデル' : 'モデル未設定'}</span></div>
     {!session && <>
@@ -107,21 +180,7 @@ export function AutoDraft({ setup, detail, time, seek, initialUrl, disabled, sav
         </div>}
         <label>どこまでできたら完了ですか（任意）<input value={goal} disabled={busy} autoComplete="off" maxLength={300}
           onChange={e => setGoal(e.target.value)} placeholder="例　対象を選び、検索結果の一覧が表示されるまで" /></label>
-        <details><summary>録画の範囲　{clock(from)} 〜 {clock(to)}　·　{frameCount} 枚</summary>
-          {!!detail.lectures?.length && <label>レクチャーから選ぶ<select disabled={busy}
-            value={detail.lectures.find(l => l.startUs === from && l.endUs === to)?.id ?? ''}
-            onChange={e => {
-              const lecture = detail.lectures?.find(l => l.id === e.target.value);
-              if (lecture) { setFrom(lecture.startUs); setTo(lecture.endUs); seek(lecture.startUs); }
-            }}>
-            <option value="" disabled>作成する場面を選択</option>
-            {detail.lectures.map(l => <option key={l.id} value={l.id}>{clock(l.startUs)}　{l.title}</option>)}
-          </select></label>}
-          <p>動画を目的の位置で止めて、開始と終了を指定できます。</p>
-          <div className="tools"><button type="button" onClick={() => setFrom(Math.round(time))}>現在位置を開始に</button>
-            <button type="button" onClick={() => setTo(Math.round(time))}>現在位置を終了に</button>
-            <button type="button" className="link" onClick={() => { setFrom(0); setTo(asset.info.durationUs); }}>全編に戻す</button></div>
-        </details>
+        {range(true)}
         {frameCount < 2 && <p role="alert">場面画像を2枚以上含む範囲を選んでください。</p>}
         <small>サーバーを動かしている端末で Chromium が開きます。必要なログインはそちらで行ってください。再開するまで AI は画面を読み取りません。</small>
         <button type="submit" className="primary" disabled={!permitted || busy || disabled || frameCount < 2}>{busy ? '開いています…' : '検証用ブラウザを開く'}</button>
@@ -162,5 +221,6 @@ export function AutoDraft({ setup, detail, time, seek, initialUrl, disabled, sav
       {!active && <button type="button" onClick={() => setSession(undefined)}>開始画面に戻る</button>}
     </>}
     {error && <p role="alert" className="error-text">{error}</p>}
-  </section>;
+    </section>}
+  </>;
 }

@@ -102,8 +102,8 @@ export class Store {
   jobs(asset: string): Job[] { return this.r.jobs.jobs(asset); }
   jobSnapshot(asset: string): { id: number; jobs: Job[] } { return this.r.jobs.jobSnapshot(asset); }
   eventsAfter(asset: string, after: number): { id: number; value: string }[] { return this.r.jobs.eventsAfter(asset, after); }
-  enqueue(asset: string, mode: Mode, scope: JobScope, section: Job['section'], target: VerifyTarget | null = null): Job {
-    return this.r.jobs.enqueue(asset, mode, scope, section, target);
+  enqueue(asset: string, mode: Mode, scope: JobScope, section: Job['section'], target: VerifyTarget | null = null, startUrl?: string): Job {
+    return this.r.jobs.enqueue(asset, mode, scope, section, target, startUrl);
   }
   cancel(id: string) { return this.r.jobs.cancel(id); }
   retry(id: string): Job { return this.r.jobs.retry(id); }

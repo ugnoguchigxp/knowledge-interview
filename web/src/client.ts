@@ -35,7 +35,7 @@ export type Capabilities = {
   correction?: 'local' | 'external' | null;
   fast: boolean; temporal: boolean; aligner: boolean; generation: boolean; search: boolean;
   maxBytes: number; origins?: string[]; organization?: boolean;
-  screen?: { kt?: boolean; scenes?: boolean; lectures?: boolean; ocr: boolean; vision: boolean; vault: 'keyring' | 'file' | 'env' | 'memory'; llm: boolean };
+  screen?: { kt?: boolean; playwright?: boolean; scenes?: boolean; lectures?: boolean; ocr: boolean; vision: boolean; vault: 'keyring' | 'file' | 'env' | 'memory'; llm: boolean };
 };
 export type Run = <T>(task: () => Promise<T>, done?: string | ((result: T) => string)) => Promise<T | undefined>;
 
@@ -78,12 +78,12 @@ export function useRemote<T>(url: string | null, version: string | number = 0) {
 }
 
 export function upload(
-  project: string, mode: string, file: File, progress: (value: number) => void, capture: CaptureKind = 'camera', prepareOnly = false,
+  project: string, mode: string, file: File, progress: (value: number) => void, capture: CaptureKind = 'camera', prepareOnly = false, playwrightOnly = false,
 ) {
   return new Promise<{ asset: Asset; job: Job }>((resolve, reject) => {
     const transport = new XMLHttpRequest();
     transport.open('POST', '/api/projects/' + project + '/assets?mode=' + encodeURIComponent(mode) + '&consent=yes&capture=' + capture
-      + (prepareOnly ? '&scope=media' : capture === 'screen' ? '&scope=kt' : ''));
+      + (prepareOnly ? '&scope=media' : playwrightOnly ? '&scope=playwright' : capture === 'screen' ? '&scope=kt' : ''));
     transport.responseType = 'json';
     transport.upload.onprogress = (event) => { if (event.lengthComputable) progress(event.loaded / event.total); };
     transport.onload = () => {

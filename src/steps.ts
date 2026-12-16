@@ -119,6 +119,8 @@ export type ScreenAnalysisInput = {
   authorize: (origin: string, kind: ProviderKind) => void;
   /** 画像の文字読み取り。省略時は config.python と config.ocrModel のローカルモデル。試験で差し替える。 */
   ocr?: (paths: string[]) => Promise<OcrLine[][]>;
+  /** 手順だけを抽出するときは既存の場面画像を変更しない。 */
+  skipKeyframes?: boolean;
   /** 区間を指定した再解析。手順と場面画像をこの区間から選ぶ。 */
   section?: { startUs: number; endUs: number } | null;
 };
@@ -808,7 +810,7 @@ export async function analyzeScreen(input: ScreenAnalysisInput): Promise<{
         box: { x: region.x - margin, y: region.y - margin, w: region.w + 2 * margin, h: region.h + 2 * margin } });
     }
     const keyframeText = new Map<string, string>();
-    const selection = screenKeyframes(sample, { durationUs: info.durationUs, perMinute: config.keyframePerMinute, max: config.keyframeMax,
+    const selection = input.skipKeyframes ? { keyframes: [], notices: [] } : screenKeyframes(sample, { durationUs: info.durationUs, perMinute: config.keyframePerMinute, max: config.keyframeMax,
       section: input.section ?? null, exclusions: asset.keyframeExclusions ?? [] });
     notices.push(...selection.notices);
     const scenes = await extractScreenKeyframes({

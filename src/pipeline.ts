@@ -12,7 +12,10 @@ import { run } from './process.js';
 import { correctTranscript, correctionContext, dictionaryCorrection, localCorrectionModel } from './correction.js';
 import { type Authorization, generateKnowledge, hasTextModel, localModel, parseJsonReply, parseSpans, quotedKnowledge, transcribe } from './providers.js';
 import { generateLectures } from './lectures.js';
-import { ktBlocker } from './kt.js';
+import { recordingOcr, macOcr } from './playwright-draft/ocr.js';
+import { recordingDraft } from './playwright-draft/recording.js';
+import { parameterizeInputs } from './scenario-parameters.js';
+import { ktBlocker, startAddress } from './kt.js';
 import { cameraScenes, captureScenes, screenScenes, type ScenePlan } from './scene-media.js';
 import { sampleScreen } from './screen.js';
 import { ktChapters, ktScenario, uncitedChapters } from './kt-extract.js';
@@ -677,7 +680,7 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           config, body, parameters: target.parameters, secretPolicies: policies,
           resolveSecret: async (name) => name in policies ? vault.get(asset.projectId, name) : null,
           allowedOrigins, headed: target.headed, allowDestructive: target.allowDestructive, redactor, recording, ocr,
-          choose: llmChooser(config, authorize), outputDir, signal,
+          choose: body.recordingRange?.method === 'recording' ? undefined : llmChooser(config, authorize), outputDir, signal,
           onStep: () => { try { store.progress(job, '操作手順を検証', 20 + Math.round(70 * ++finished / body.steps.length)); } catch { /* 失効した試行は後で検出する */ } },
         });
         const images: StoredEvidence[] = [];
@@ -819,18 +822,36 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
     let plan: ScenePlan | undefined;
     let detected: ScenarioBody | undefined;
     const sourceImages = () => store.evidence(asset.id).filter(e => !e.path.endsWith('.webp'));
-    const screenScope = kt || job.scope === 'screen' || (job.scope === 'all' && asset.capture === 'screen');
+    const recording = job.scope === 'playwright';
+    const screenScope = recording || kt || job.scope === 'screen' || (job.scope === 'all' && asset.capture === 'screen');
     if (prepared && screenScope) {
       const screen = await stage('screen', '画面操作を解析', 58, async () => {
         const sample = await sampleScreen(config, original, asset.info, asset.screen, signal);
-        plan = screenScenes(sample);
+        if (!recording) plan = screenScenes(sample);
+        const ocr = recording && recordingOcr(config) === 'macos' ? (paths: string[]) => macOcr(paths, signal) : undefined;
+        const url = recording ? store.step<string>(job.id, 'playwright-url') ?? asset.screen.navigation?.find(n => n.atUs === 0)?.url : undefined;
+        let startUrl: string | undefined;
+        if (url && !redactor.contains(url).length) {
+          try { startUrl = startAddress(url); }
+          catch { notices.push('開始 URL を確認してください。'); }
+        }
+        const settings = recording ? { ...asset.screen, navigation: startUrl ? [{ atUs: 0, url: startUrl }] : [] } : asset.screen;
         const result = await analyzeScreen({
-          sample, config, asset, settings: asset.screen, original, segments: selected, mode: job.mode, directory, prefix, signal, notices,
+          sample, config, asset, settings, original, segments: recording ? [] : selected, mode: recording ? 'Fast' : job.mode, directory, prefix, signal, notices, ocr, skipKeyframes: recording,
           redactor, secretNames, existing: sourceImages(), section: job.section,
-          authorize: (origin, kind) => store.allowProvider(asset.projectId, origin, kind),
+          authorize: (origin, kind) => {
+            if (recording) throw new Problem(403, '録画だけで作成する場合は外部送信できません。');
+            store.allowProvider(asset.projectId, origin, kind);
+          },
         });
         detected = result.body;
-        const body = redactor.json(result.body);
+        const raw = redactor.json(result.body);
+        if (recording) {
+          const range = job.section ?? { startUs: 0, endUs: asset.info.durationUs };
+          const body = recordingDraft(raw, range, startUrl, secretNames);
+          return { evidence: result.evidence, body, keyframes: undefined };
+        }
+        const body = kt ? raw : parameterizeInputs(raw, secretNames);
         let questions = body.questions;
         try {
           questions = [...new Set([...questions, ...conditionQuestions(body, selected), ...parameterQuestions(body)]
@@ -852,7 +873,13 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
         if (value.keyframes) store.setKeyframes(asset.id, value.keyframes);
         if (kt) return { body: value.body, transcriptId: transcript?.id ?? null };
         return store.addScenarioCandidate(asset.id, transcript?.id ?? null, value.body).id;
-      }, () => ['FFmpeg', ...(job.mode === 'Fast' ? [] : [config.python ? config.ocrModel : undefined, config.visionModel])]);
+      }, () => recording ? ['FFmpeg', recordingOcr(config) === 'macos' ? 'macOS Vision' : config.ocrModel]
+        : ['FFmpeg', ...(job.mode === 'Fast' ? [] : [config.python ? config.ocrModel : undefined, config.visionModel])]);
+      // 外部モデルが設定されていても、レクチャー注釈や知識抽出を起動しない。
+      if (recording) {
+        store.finish(job, 'succeeded', null, [...new Set(notices.map(n => redactor.text(n)))]);
+        return;
+      }
       if (typeof screen !== 'string') {
         if (screen.transcriptId !== (transcript?.id ?? null)) throw new Problem(409, '文字起こしが更新されました。KT を再抽出してください。');
         ktScreen = screen.body;
@@ -998,7 +1025,7 @@ export async function processClaim(config: Config, store: Store, job: ClaimedJob
           const first = asset.screen.navigation?.find(entry => entry.atUs === 0)?.url;
           return redactor.json(ktScenario({
             project: store.projectContext(asset.projectId), durationUs: asset.info.durationUs,
-            items, evidence: store.evidence(asset.id), segments: selected, screen,
+            items, evidence: store.evidence(asset.id), segments: selected, screen, reserved: secretNames,
             startUrl: first && redactor.text(first) === first ? first : undefined,
           }));
         }, body => {

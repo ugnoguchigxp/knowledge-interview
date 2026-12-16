@@ -15,7 +15,7 @@ export const actionLabel: Record<ActionName, string> = {
   assert: '確認（assert）', human: '人に依頼（human）',
 };
 export const expectationLabel: Record<(typeof expectationKinds)[number], string> = {
-  visible: '表示されている', hidden: '表示されていない', url: 'URLに含む', text: 'テキストを含む', title: 'タイトルに含む',
+  exactText: '文字を完全一致で確認', visible: '表示されている', hidden: '表示されていない', url: 'URLに含む', text: 'テキストを含む', title: 'タイトルに含む',
   checked: 'チェックあり', unchecked: 'チェックなし', result: '検索結果（指定した値または0件）', value: '入力値が一致する', selected: '選択肢の表示名が一致する',
 };
 export const valueKindLabel = { literal: '直接値', param: 'パラメータ', secret: '伏字', human: '人に依頼' } as const;

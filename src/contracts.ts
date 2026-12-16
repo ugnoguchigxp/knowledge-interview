@@ -113,7 +113,7 @@ export const editKnowledgeSchema = Type.Object({
 export type KnowledgeInput = Static<typeof editKnowledgeSchema>;
 
 export type JobState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-export const jobScopes = ['all', 'media', 'kt', 'scenes', 'lectures', 'audio', 'correction', 'dictionary', 'visual', 'knowledge', 'alignment', 'screen', 'verify'] as const;
+export const jobScopes = ['all', 'media', 'kt', 'scenes', 'lectures', 'audio', 'correction', 'dictionary', 'visual', 'knowledge', 'alignment', 'screen', 'playwright', 'verify'] as const;
 export type JobScope = (typeof jobScopes)[number];
 /** 検証ジョブの対象。parametersにはsecretの値を入れない。 */
 export type VerifyTarget = {
@@ -364,7 +364,7 @@ export type TextValue = Static<typeof textValueSchema>;
 
 /** 録画だけから推定できる条件と、実際のコントロールが必要な条件を区別する。 */
 export const recordingExpectations = ['visible', 'hidden', 'url', 'text', 'title'] as const;
-export const expectationKinds = [...recordingExpectations, 'value', 'selected', 'checked', 'unchecked', 'result'] as const;
+export const expectationKinds = [...recordingExpectations, 'value', 'selected', 'checked', 'unchecked', 'result', 'exactText'] as const;
 export const expectationSchema = Type.Object({
   kind: Type.Enum(expectationKinds),
   target: Type.Optional(targetSchema),
@@ -427,8 +427,8 @@ export const scenarioParameterSchema = Type.Object({
 export type ScenarioParameter = Static<typeof scenarioParameterSchema>;
 
 export const scenarioSchema = Type.Object({
-  /** 検証用ブラウザで実画面と照合して作成した下書きの元区間。 */
-  recordingRange: Type.Optional(Type.Object({ startUs: time, endUs: time }, strict)),
+  /** 自動作成した下書きの元区間。録画だけを使用したときは method を指定する。 */
+  recordingRange: Type.Optional(Type.Object({ startUs: time, endUs: time, method: Type.Optional(Type.Literal('recording')) }, strict)),
   title: Type.String({ minLength: 1, maxLength: 160 }),
   description: Type.String({ maxLength: 3000 }),
   baseUrl: textValueSchema,

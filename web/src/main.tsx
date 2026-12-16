@@ -250,6 +250,8 @@ function Intake({ project, capabilities, run, onCreated, prepareOnly, setPrepare
   const tooLarge = file && capabilities && file.size > capabilities.maxBytes;
   const videoFile = !!file && (file.type.startsWith('video/') || /\.(mkv|mov|mp4|webm)$/iu.test(file.name));
   const editing = prepareOnly && videoFile;
+  const [recording, setRecording] = useState(false);
+  const local = recording && videoFile && capture === 'screen' && !editing;
   const needsUpdate = videoFile && capture === 'screen' && !editing && !!capabilities && !capabilities.screen?.kt;
   const textFile = !!file && /\.(vtt|srt|txt|docx)$/iu.test(file.name);
   useEffect(() => {
@@ -274,7 +276,7 @@ function Intake({ project, capabilities, run, onCreated, prepareOnly, setPrepare
           onCreated(result.asset.id);
           return;
         }
-        const result = await upload(project.id, mode, file, setProgress, videoFile ? capture : 'camera', editing);
+        const result = await upload(project.id, local ? 'Fast' : mode, file, setProgress, videoFile ? capture : 'camera', editing, local);
         onCreated(result.asset.id, editing && !!result.asset.info.video);
       }, textFile ? '文字起こしを取り込みました。話者を確認してください。'
         : editing ? '取り込みが完了しました。動画の再生を準備します。' : '取り込みが完了しました。解析ジョブを登録しました。').finally(() => setProgress(null));
@@ -305,8 +307,13 @@ function Intake({ project, capabilities, run, onCreated, prepareOnly, setPrepare
         onChange={event => setPrepareOnly(event.target.checked)} />動画編集から始める（再生準備のみ・KT と文字起こしは後で行う）</label>}
       <label hidden={textFile || (!!file && !videoFile)}>録画の種類<select value={capture} onChange={(event) => setCapture(event.target.value as CaptureKind)} disabled={progress !== null}>
         {(['camera', 'screen'] as const).map((kind) => <option key={kind} value={kind}>{captureLabel[kind]}</option>)}
-      </select>{!editing && <small>{capture === 'screen' ? '発話と画面をレクチャーにまとめ、KT と Playwright の下書きを作ります。開始 URL は後で回答できます。' : '実演の場面と発話をまとめます。言語モデルがあればレクチャーごとに注釈を付けます。'}</small>}</label>
-      {!textFile && !editing && <>
+      </select>{!editing && !local && <small>{capture === 'screen' ? '発話と画面をレクチャーにまとめ、KT と Playwright の下書きを作ります。開始 URL は後で回答できます。' : '実演の場面と発話をまとめます。言語モデルがあればレクチャーごとに注釈を付けます。'}</small>}</label>
+      {videoFile && capture === 'screen' && !editing && capabilities?.screen?.playwright && <>
+        <label className="check"><input type="checkbox" checked={recording} disabled={progress !== null}
+          onChange={e => setRecording(e.target.checked)} />録画から Playwright だけを作成（外部AIへの送信なし）</label>
+        {local && <small>画面の変化から変数付きの下書きを作ります。文字起こしと KT 抽出は行いません。開始 URL は後で指定できます。</small>}
+      </>}
+      {!textFile && !editing && !local && <>
       <label>処理モード<select value={mode} onChange={(event) => setMode(event.target.value as Mode)} disabled={progress !== null}>
         {modeOptions.map((name) => <option key={name}>{name}</option>)}
       </select></label>

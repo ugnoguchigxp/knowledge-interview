@@ -44,13 +44,14 @@ export class Jobs extends Domain {
       throw new Problem(409, '別の Brave 検証が進行中です。完了後に実行してください。');
     }
   }
-  enqueue(asset: string, mode: Mode, scope: JobScope, section: Job['section'], target: VerifyTarget | null = null): Job {
+  enqueue(asset: string, mode: Mode, scope: JobScope, section: Job['section'], target: VerifyTarget | null = null, startUrl?: string): Job {
     return this.write(() => {
       const input = this.s.assets.asset(asset);
       if ((scope === 'verify') !== !!target) throw new Problem(400, '検証ジョブには対象の操作手順が必要です。');
-      if ((scope === 'screen' || scope === 'kt') && (input.capture !== 'screen' || !input.info.video)) {
+      if (['screen', 'kt', 'playwright'].includes(scope) && (input.capture !== 'screen' || !input.info.video)) {
         throw new Problem(422, '画面操作の解析は、映像のある画面録画の素材で実行できます。素材の種別を画面録画にしてください。');
       }
+      if (startUrl && scope !== 'playwright') throw new Problem(400, '開始 URL は録画からの Playwright 作成用です。');
       const correction = scope === 'correction' || scope === 'dictionary';
       if (correction && (section || !this.s.transcripts.transcript(asset, input.transcriptId)?.segments.length)) {
         throw new Problem(422, '補正には採用中の文字起こし全体が必要です。');
@@ -64,6 +65,7 @@ export class Jobs extends Domain {
       const active = this.one("SELECT * FROM jobs WHERE asset_id=? AND state IN ('queued','running')", asset);
       if (active) {
         if (active.mode === mode && active.scope === scope && active.section === encode(section)
+            && (scope !== 'playwright' || this.step(active.id, 'playwright-url') === startUrl)
             && (!correction || this.step(active.id, 'correction-base') === input.transcriptId)
             && (active.target ?? 'null') === encode(target)) return toJob(active);
         throw new Problem(409, 'この素材を処理中です。完了またはキャンセル後に再実行してください。');
@@ -72,6 +74,7 @@ export class Jobs extends Domain {
       const id = randomUUID();
       this.exec(`INSERT INTO jobs(id,asset_id,mode,scope,section,target,state,stage,progress,created_at,updated_at)
         VALUES (?,?,?,?,?,?,'queued','待機',0,?,?)`, id, asset, mode, scope, encode(section), target ? encode(target) : null, now(), now());
+      if (startUrl) this.exec('INSERT INTO steps VALUES (?,?,?)', id, 'playwright-url', encode(startUrl));
       if (correction) this.exec('INSERT INTO steps VALUES (?,?,?)', id, 'correction-base', encode(input.transcriptId));
       this.recordJobs(asset);
       return this.job(id);

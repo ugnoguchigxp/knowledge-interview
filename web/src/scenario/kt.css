@@ -16,6 +16,7 @@
 .kt-index { display: grid; gap: 4px; grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; max-height: 390px; overflow: auto; }
 .kt-index button { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 12px; padding: 10px 8px;
   border-color: transparent; border-bottom-color: var(--line); text-align: left; }
+.kt-index button strong, .kt-results li > span { overflow-wrap: anywhere; min-width: 0; }
 .kt-index button[aria-pressed=true] { background: var(--soft); border-color: #a4cfc2; }
 .kt-index button span:first-child { font: .88rem var(--mono); color: var(--muted); }
 .kt .code-preview { min-width: 0; padding: 0; border: 0; box-shadow: none; }

@@ -43,6 +43,7 @@ async function replay(page: Page, input: ReplayInput, locate: typeof locatorFor)
     if (!Object.hasOwn(page, key)) return 'tab';
     if (!allowed()) return 'origin';
   }
+  if (op.action === 'skip') return 'skipped';
   const clean = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim();
   const matches = async (e: Check) => {
     const field = e.target ? locate(page, e.target) : page.locator('body');
@@ -50,6 +51,7 @@ async function replay(page: Page, input: ReplayInput, locate: typeof locatorFor)
       case 'url': return clean(page.url()).includes(clean(e.text!));
       case 'title': return clean(await page.title()).includes(clean(e.text!));
       case 'hidden': return field.isHidden();
+      case 'exactText': return (e.target ? field : page).getByText(e.text!, { exact: true }).isVisible();
       case 'result': {
         if (e.empty) return page.getByText(e.text!, { exact: true }).isVisible();
         return field.getByText(e.text!, { exact: true }).first().isVisible();
@@ -86,9 +88,12 @@ async function replay(page: Page, input: ReplayInput, locate: typeof locatorFor)
       await field.waitFor({ state: 'visible', timeout: 12_000 });
       if (await field.count() !== 1) return 'target';
       const safe = await field.evaluate((el, action) => {
+        if (action === 'select') return el instanceof HTMLSelectElement && !el.multiple && !/cc-|one-time-code|password/i.test(el.autocomplete);
+        if (action === 'check' || action === 'uncheck') return el instanceof HTMLInputElement &&
+          (el.type === 'checkbox' || (action === 'check' && el.type === 'radio'));
         if (action !== 'click') {
           return el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement
-            && ['search', 'text'].includes(el.type) && !/password|one-time-code|cc-/i.test(el.autocomplete));
+            && ['search', 'text', 'date', 'time', 'month', 'week', 'datetime-local', 'number'].includes(el.type) && !/password|one-time-code|cc-/i.test(el.autocomplete));
         }
         const link = el.closest('a');
         if (!link) return !el.closest('[formtarget="_blank"]');
@@ -101,6 +106,9 @@ async function replay(page: Page, input: ReplayInput, locate: typeof locatorFor)
       const options = { timeout: 12_000 };
       if (op.action === 'click') await field.click(options);
       else if (op.action === 'fill') await field.fill(op.value!, options);
+      else if (op.action === 'select') await field.selectOption({ label: op.value! }, options);
+      else if (op.action === 'check') await field.check(options);
+      else if (op.action === 'uncheck') await field.uncheck(options);
       else if (op.action === 'press') await field.press('Enter', options);
       else return 'unsafe';
     }

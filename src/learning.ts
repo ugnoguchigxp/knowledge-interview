@@ -2,6 +2,7 @@
  * 習得ループ: 分岐の追加質問、補足録画の取り込み、複数の実演からの一般化。
  * 担当: coder D
  */
+import { parameterName, setStepValue } from './scenario-parameters.js';
 import type { ScenarioBody, ScenarioParameter, Segment, Step, StepRunResult } from './contracts.js';
 
 const maxQuestions = 25;
@@ -117,17 +118,6 @@ function referencedNames(value: unknown, out = new Set<string>()): Set<string> {
   return out;
 }
 
-function parameterName(step: Step, taken: Set<string>): string {
-  const target = step.target ?? step.resolved;
-  const label = target?.label ?? target?.name ?? target?.placeholder ?? target?.text ?? '';
-  let base = (label.normalize('NFKC').match(/[A-Za-z0-9]+/g) ?? []).join('_').toUpperCase().slice(0, 50);
-  if (!base) base = 'VALUE';
-  if (!/^[A-Z]/.test(base)) base = 'P_' + base;
-  let name = base;
-  for (let n = 2; taken.has(name); n++) name = base + '_' + n;
-  return name;
-}
-
 /** 複数の実演から、パラメータ候補・定数・条件付きステップの候補を作る。採用は人が行う。 */
 export function generalize(demos: readonly ScenarioBody[]): {
   body: ScenarioBody; parameters: ScenarioParameter[]; optionalStepIds: string[];
@@ -136,7 +126,7 @@ export function generalize(demos: readonly ScenarioBody[]): {
   let steps: Step[] = base.steps;
   const presence = new Map<string, number>(steps.map((step) => [step.id, 1]));
   const observed = new Map<string, string[]>();
-  const literal = (step: Step) => (step.action === 'fill' && step.value?.kind === 'literal' ? step.value.text : null);
+  const literal = (step: Step) => (['fill', 'select'].includes(step.action) && step.value?.kind === 'literal' ? step.value.text : null);
   for (const step of steps) { const value = literal(step); if (value !== null) observed.set(step.id, [value]); }
   const taken = new Set(steps.map((step) => step.id));
 
@@ -164,7 +154,7 @@ export function generalize(demos: readonly ScenarioBody[]): {
     steps = merged;
   }
 
-  const names = new Set(base.parameters.map((p) => p.name));
+  const names = new Set([...base.secrets, ...base.parameters.map((p) => p.name)]);
   const created: ScenarioParameter[] = [];
   const optionalStepIds: string[] = [];
   steps = steps.map((step) => {
@@ -175,7 +165,7 @@ export function generalize(demos: readonly ScenarioBody[]): {
       names.add(name);
       created.push({ name, kind: 'param', description: (step.target?.label ?? step.target?.name ?? step.intent ?? name).slice(0, 100) + 'の入力値（実演ごとに異なる）',
         example: values[0].slice(0, 200) });
-      next = { ...next, value: { kind: 'param', name } };
+      next = setStepValue(next, { kind: 'param', name });
     }
     if ((presence.get(step.id) ?? 1) < demos.length) {
       optionalStepIds.push(step.id);

@@ -422,8 +422,9 @@ test('verification jobs are limited to allowed origins and never accept secrets 
 test('capabilities, screen settings, provider kind and screen import', async (t) => {
   const s = await setup(t);
   const capabilities = (await s.call('viewer', 'GET', '/api/capabilities')).json();
-  assert.deepEqual(Object.keys(capabilities.screen).sort(), ['kt', 'lectures', 'llm', 'ocr', 'scenes', 'vault', 'vision']);
+  assert.deepEqual(Object.keys(capabilities.screen).sort(), ['kt', 'lectures', 'llm', 'ocr', 'playwright', 'scenes', 'vault', 'vision']);
   assert.equal(capabilities.screen.kt, true);
+  assert.equal(capabilities.screen.playwright, true);
   assert.equal(capabilities.screen.scenes, true);
   assert.equal(capabilities.screen.lectures, false);
   assert.equal(capabilities.screen.vault, 'memory');

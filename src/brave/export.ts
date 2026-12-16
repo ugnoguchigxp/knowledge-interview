@@ -22,7 +22,7 @@ async function portableSource() {
 export async function addBraveRunner(files: GeneratedFile[], body: ScenarioBody) {
   if (body.steps[0]?.action !== 'navigate' || body.secrets.length || body.parameters.some(p => p.kind === 'sensitive')
     || body.steps.some(s => s.destructive || s.value?.kind === 'secret' ||
-      !['navigate', 'fill', 'press', 'click', 'wait', 'assert', 'human'].includes(s.action))) return;
+      !['navigate', 'fill', 'press', 'click', 'wait', 'assert', 'human', 'select', 'check', 'uncheck'].includes(s.action))) return;
   const { source, license, version } = await portableSource();
   const pkg = files.find(file => file.path === 'package.json')!;
   const metadata = JSON.parse(pkg.content);
@@ -32,8 +32,10 @@ export async function addBraveRunner(files: GeneratedFile[], body: ScenarioBody)
   pkg.content = JSON.stringify(metadata, null, 2) + '\n';
   const scenario = {
     baseUrl: body.baseUrl, parameters: body.parameters.map(({ name, kind }) => ({ name, kind })), secrets: [],
-    steps: body.steps.map(({ id, action, target, resolved, intent, expect, when, destructive, key, url, value }) =>
-      ({ id, action, target, resolved, intent, expect, when, destructive, key, url, value: action === 'fill' ? value : undefined })),
+    steps: body.steps.map(({ id, action, target, resolved, intent, expect, when, destructive, key, url, value, review }) =>
+      ({ id, action, target, resolved, intent, expect, when, destructive, key, url,
+        ...(review?.state === 'excluded' && { review: { state: review.state } }),
+        value: action === 'fill' || action === 'select' ? value : undefined })),
   };
   files.push({ path: 'brave.mjs', content: source }, { path: 'brave.json', content: JSON.stringify(scenario, null, 2) + '\n' },
     { path: 'licenses/eumenes-interact.txt', content: license });

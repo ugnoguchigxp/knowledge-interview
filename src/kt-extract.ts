@@ -1,4 +1,5 @@
 import type { Evidence, Keyframe, KnowledgeBody, KnowledgeItem, ProjectContext, ScenarioBody, Segment, Step, StepReview } from './contracts.js';
+import { parameterizeInputs } from './scenario-parameters.js';
 import { answerStep } from './kt.js';
 
 const stamp = (us: number) => [Math.floor(us / 60e6), Math.floor(us / 1e6) % 60].map(n => String(n).padStart(2, '0')).join(':');
@@ -40,7 +41,7 @@ export function uncitedChapters(segments: Segment[], frames: Keyframe[], duratio
     c.segmentIds.some(id => refs.has(id)) || c.evidenceIds.some(id => refs.has(id))));
 }
 
-function anchor(id: string, kind: StepReview['kind'], intent: string, prompt: string, startUs: number): Step {
+export function anchor(id: string, kind: StepReview['kind'], intent: string, prompt: string, startUs: number): Step {
   return { id, action: 'human', value: { kind: 'human', message: prompt }, intent, source: '未確認',
     span: { startUs, endUs: startUs }, segmentIds: [], evidence: {}, knowledgeIds: [],
     expect: [], destructive: false, review: { kind, prompt, state: 'open' } };
@@ -48,11 +49,11 @@ function anchor(id: string, kind: StepReview['kind'], intent: string, prompt: st
 
 type DraftInput = {
   project: ProjectContext; durationUs: number; items: KnowledgeItem[]; evidence: Evidence[];
-  segments: Segment[]; screen: ScenarioBody; startUrl?: string;
+  segments: Segment[]; screen: ScenarioBody; startUrl?: string; reserved?: readonly string[];
 };
 
 /** 音声・画面の時刻と根拠 ID で知識と操作を結ぶ。推定した入力値を自動実行しない。 */
-export function ktScenario({ project, durationUs, items, evidence, segments, screen, startUrl }: DraftInput): ScenarioBody {
+export function ktScenario({ project, durationUs, items, evidence, segments, screen, startUrl, reserved = [] }: DraftInput): ScenarioBody {
   const times = new Map([...segments, ...evidence].map(entry => [entry.id, entry.startUs]));
   const steps: Step[] = [];
   for (const item of items) {
@@ -74,17 +75,21 @@ export function ktScenario({ project, durationUs, items, evidence, segments, scr
 
   // 文字が特定できた操作だけを追加する。重複した候補や単なる画面の再描画は実行しない。
   const actions: Step[] = [];
+  const protectedNames = new Set([...reserved, ...screen.secrets,
+    ...screen.parameters.filter(p => p.kind === 'sensitive').map(p => p.name)]);
   for (const s of screen.steps) {
     const name = s.target?.name || s.target?.label || s.target?.text || s.target?.placeholder;
     if (!name || !s.span || !['click', 'select', 'fill', 'check', 'uncheck'].includes(s.action)) continue;
     const last = actions.at(-1);
-    if (last?.span && s.span.startUs - last.span.startUs < 2e6 && last.intent === s.intent) continue;
+    if (last?.span && s.span.startUs - last.span.startUs < 2e6 && last.intent === s.intent && last.action === s.action
+      && JSON.stringify(last.target) === JSON.stringify(s.target) && JSON.stringify(last.value) === JSON.stringify(s.value)) continue;
     const variable = s.action === 'fill' || s.action === 'select';
     const prompt = variable ? '「' + name + '」に渡す値は、どの変数から取得しますか？' :
       '「' + name + '」への操作を通常の手順に含めますか？';
     const review: StepReview = { kind: 'operation', prompt, state: 'open' };
     const step: Step = { ...s, review, destructive: s.destructive || s.action === 'click' };
-    if (variable || s.source === '未確認' || s.destructive) {
+    const protectedInput = s.value?.kind === 'param' && protectedNames.has(s.value.name);
+    if (protectedInput || (variable && s.value?.kind !== 'literal' && s.value?.kind !== 'param') || s.source === '未確認' || s.destructive) {
       step.action = 'human';
       step.source = '未確認';
       step.expect = [];
@@ -113,9 +118,12 @@ export function ktScenario({ project, durationUs, items, evidence, segments, scr
     origins: [], baseUrl: { kind: 'literal', text: '' }, parameters: [], secrets: [], questions: [],
     steps: [start, ...steps.slice(0, 298), finish],
   };
+  const referenced = new Set(body.steps.flatMap(s => s.value?.kind === 'param' ? [s.value.name] : []));
+  body.parameters = screen.parameters.filter(p => referenced.has(p.name) && p.kind === 'param');
+  const candidate = parameterizeInputs(body, [...protectedNames]);
   if (startUrl) {
-    try { return answerStep(body, start.id, { action: 'url', text: startUrl }); }
+    try { return answerStep(candidate, start.id, { action: 'url', text: startUrl }); }
     catch { /* 不明な開始先は質問のまま残す */ }
   }
-  return body;
+  return candidate;
 }

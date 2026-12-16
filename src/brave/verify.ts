@@ -75,7 +75,7 @@ export async function verifyBrave({ executable, plan, stepIds, signal, beforeSte
       signal.throwIfAborted();
       const started = performance.now();
       let status: Outcome = 'skipped';
-      if (!stopped) {
+      if (!stopped && operation.action !== 'skip') {
         beforeStep(i);
         signal.throwIfAborted();
         const code = replayCode({ marker, origin: plan.origin, operation });
@@ -92,7 +92,8 @@ export async function verifyBrave({ executable, plan, stepIds, signal, beforeSte
       }
       const state = status === 'passed' || status === 'skipped' ? status : 'failed';
       results.push({
-        stepId: stepIds[i], state, message: stopped ? '先行手順の失敗により未実行です。' : outcomes[status],
+        stepId: stepIds[i], state, message: stopped ? '先行手順の失敗により未実行です。'
+          : operation.action === 'skip' ? '実行対象から外した手順です。' : outcomes[status],
         beforeMatch: null, afterMatch: null, used: null, repair: null, evidenceId: null,
         elapsedMs: Math.round(performance.now() - started),
       });

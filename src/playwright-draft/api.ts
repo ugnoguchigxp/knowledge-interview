@@ -10,6 +10,8 @@ import { startAddress } from '../kt.js';
 import { ktModelConfig } from '../pipeline.js';
 import type { Redactor } from '../redact.js';
 import type { Store } from '../store.js';
+import { parameterizeInputs } from '../scenario-parameters.js';
+import { recordingOcr } from './ocr.js';
 import { visionJudge, visionSetup, type Judge } from './model.js';
 import type { DraftStart, DraftTurn } from './protocol.js';
 import { loginVisible } from './screen.js';
@@ -54,7 +56,7 @@ export function registerDraftRoutes(app: FastifyInstance, config: Config, store:
   app.get<{ Params: Path }>(path, async req => {
     const user = actor(req);
     const { asset, images } = source(req.params.asset, user);
-    return { ...visionSetup(await ktModelConfig(config)), frames: images.length,
+    return { ...visionSetup(await ktModelConfig(config)), frames: images.length, recordingOcr: recordingOcr(config),
       origins: store.verifyOrigins(asset.projectId, user), goal: store.projectContext(asset.projectId).goal || '' };
   });
 
@@ -189,7 +191,7 @@ export function registerDraftRoutes(app: FastifyInstance, config: Config, store:
       const result = session.progress(req.params.id);
       if (session.phase === 'complete' || session.phase === 'stopped') {
         if (result.canSave) {
-          const body = session.body();
+          const body = parameterizeInputs(session.body(), store.secretInfos(project).map(s => s.name));
           if (!Value.Check(scenarioSchema, body) || (await redactorFor(project)).containsValue(body).length) {
             throw new Problem(422, '生成内容を保存できません。秘密情報と手順の形式を確認してください。');
           }

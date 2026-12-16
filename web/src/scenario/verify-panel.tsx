@@ -21,7 +21,8 @@ export function VerifyPanel({ canUseBrave, item, edit, detail, secrets, run, see
   const [values, setValues] = useState<Record<string, string>>({});
   const verifyJob: Job | undefined = detail.jobs.find((job) => job.scope === 'verify' && job.target?.scenarioId === item.id);
   const lastBrowser = (verifyJob ?? detail.jobs.find(job => job.scope === 'verify'))?.target?.browser;
-  const [brave, setBrave] = useState(lastBrowser === 'brave' && detail.role === 'owner');
+  const [brave, setBrave] = useState(detail.role === 'owner' &&
+    (lastBrowser === 'brave' || (canUseBrave && saved.recordingRange?.method === 'recording')));
   const [headed, setHeaded] = useState(false);
   const [destructive, setDestructive] = useState(false);
   const [busy, setBusy] = useState(false);

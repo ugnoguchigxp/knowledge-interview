@@ -50,12 +50,13 @@ export function Workspace({ id, seekAt, itemId, noteId, evidenceId, section, pro
     if (itemId || noteId || evidenceId || section === 'knowledge') setTab('knowledge');
     else if (section === 'documents') setTab('documents');
     else if (section === 'scenarios') setTab('scenarios');
+    else if (editable && !section && seekAt === null && detail.jobs[0]?.scope === 'playwright') setTab('kt');
     else if (editable && detail.asset.info.video && (section === 'timeline' ||
       (!section && seekAt === null && (detail.lectures?.length || detail.asset.capture === 'screen' && detail.jobs[0]?.scope !== 'media')))) setTab('timeline');
     else if (section === 'transcript') setTab('transcript');
     else if (editable && detail.asset.capture === 'screen' && detail.asset.info.video && (section === 'kt' || (!section && seekAt === null))) setTab('kt');
     if (!editable) return;
-    if (at === null && !itemId && !evidenceId && !noteId && (!section || section === 'timeline')) {
+    if (at === null && !itemId && !evidenceId && !noteId && ((!section && detail.jobs[0]?.scope !== 'playwright') || section === 'timeline')) {
       const unfinished = detail.lectures?.find(p => p.status === 'pending');
       if (unfinished?.startUs) player.current?.seek(unfinished.startUs);
     }

@@ -11,6 +11,8 @@ import { captureKinds, jobScopes, modes, paramNamePattern, scenarioSchema, type 
 import { formats, guardSecrets, templates, writeReport, writeScenario, type Format, type Template } from './export.js';
 import { assetDir, ingest } from './media.js';
 import { enqueueVerify, processClaim } from './pipeline.js';
+import { startAddress } from './kt.js';
+import { parameterizeInputs } from './scenario-parameters.js';
 import { eventsToSteps, recordSession } from './recorder.js';
 import { originOf, Store } from './store.js';
 import { openVault, projectRedactor } from './vault.js';
@@ -59,6 +61,7 @@ const { positionals, values } = parseArgs({
     scope: { type: 'string', default: 'all' }, audience: { type: 'string', default: 'approved' },
     template: { type: 'string', default: 'interview' }, participant: { type: 'string' },
     capture: { type: 'string', default: 'camera' }, kind: { type: 'string' }, origin: { type: 'string', multiple: true },
+    'script-only': { type: 'boolean' },
     'password-only': { type: 'boolean' }, param: { type: 'string', multiple: true }, revision: { type: 'string' },
     headed: { type: 'boolean' }, brave: { type: 'boolean' }, 'allow-destructive': { type: 'boolean' },
     navigation: { type: 'string' }, 'start-url': { type: 'string' },
@@ -119,20 +122,25 @@ try {
       const project = required(0, 'プロジェクトID');
       const file = required(1, '素材ファイル');
       store.access(project, actor, 'editor');
-      if (values.scope !== 'all' && values.scope !== 'media' && values.scope !== 'kt') throw new Problem(400, '取り込み時の --scope は all、kt または media です。');
+      if (values.scope !== 'all' && values.scope !== 'media' && values.scope !== 'kt' && values.scope !== 'playwright') throw new Problem(400, '取り込み時の --scope は all、kt、playwright または media です。');
       const capture = values.capture as CaptureKind;
-      if (values.scope === 'kt' && capture !== 'screen') throw new Problem(400, '--scope kt には --capture screen を指定してください。');
+      if ((values.scope === 'kt' || values.scope === 'playwright') && capture !== 'screen') throw new Problem(400, 'この処理には --capture screen を指定してください。');
       if (!captureKinds.includes(capture)) throw new Problem(400, '--capture は camera か screen です。');
       // 録画にはURLが写らないため、URLの記録（--navigation）か最初に開いたURL（--start-url）を別に受け取る
       if ((values.navigation || values['start-url']) && capture !== 'screen') throw new Problem(400, '--navigation と --start-url は --capture screen と一緒に指定してください。');
       if (values.navigation && values['start-url']) throw new Problem(400, '--navigation と --start-url はどちらか一方を指定してください。');
+      if (values.scope === 'playwright' && values['start-url']) startAddress(values['start-url']);
       const log = values.navigation ? await readFile(values.navigation, 'utf8')
         : values['start-url'] ? '0:00 ' + values['start-url'] : '';
       const parsed = parseNavigationLog(log);
       if (parsed.problems.length) throw new Problem(400, 'URLの記録を読めません: ' + parsed.problems.slice(0, 5).join(' '));
+      if (values.scope === 'playwright' && parsed.entries.length) {
+        const mask = await projectRedactor(vault, project, store.secretInfos(project).map(s => s.name));
+        if (parsed.entries.some(e => mask.contains(e.url).length)) throw new Problem(422, 'URL に秘密情報は使用できません。');
+      }
       const id = randomUUID();
       if ((transcriptExtensions as readonly string[]).includes(extname(file).toLowerCase())) {
-        if (values.scope === 'kt') throw new Problem(400, 'KT の抽出には画面録画を選んでください。');
+        if (values.scope === 'kt' || values.scope === 'playwright') throw new Problem(400, '画面録画を選んでください。');
         if (values.scope === 'media') throw new Problem(400, '再生準備のみの取り込みには動画か音声を選んでください。');
         const bytes = await transcriptBytes(file);
         const parsed = parseTranscriptFile(basename(file), bytes);
@@ -187,7 +195,12 @@ try {
       const section = values.start != null || values.end != null
         ? { startUs: Math.round(Number(values.start) * 1e6), endUs: Math.round(Number(values.end) * 1e6) } : null;
       if (section && !Object.values(section).every(Number.isSafeInteger)) throw new Problem(400, '--start と --end を秒で指定してください。');
-      write(store.enqueue(asset.id, mode, scope, section));
+      const url = scope === 'playwright' && values['start-url'] ? startAddress(values['start-url']) : undefined;
+      if (url) {
+        const mask = await projectRedactor(vault, asset.projectId, store.secretInfos(asset.projectId).map(s => s.name));
+        if (mask.contains(url).length) throw new Problem(422, '開始 URL に秘密情報は使用できません。');
+      }
+      write(store.enqueue(asset.id, mode, scope, section, null, url));
       break;
     }
     case 'status':
@@ -222,7 +235,7 @@ try {
     case 'scenario-export': {
       const path = required(1, '出力ファイル名');
       if (values.audience !== 'review' && values.audience !== 'approved') throw new Problem(400, '--audience が不正です。');
-      const result = await writeScenario(config, store, required(0, 'シナリオID'), actor, values.audience, vault);
+      const result = await writeScenario(config, store, required(0, 'シナリオID'), actor, values.audience, vault, !!values['script-only']);
       try { await copyFile(result.path, path, 1); } finally { await result.cleanup(); }
       write({ path, bytes: result.size });
       break;
@@ -302,7 +315,7 @@ try {
           };
           // 記録した値に登録済みの秘密情報があれば伏字にし、保存できる形かを確かめてから候補にする
           const redactor = await projectRedactor(vault, project, store.secretInfos(project).map((secret) => secret.name));
-          const safe = redactor.json(body);
+          const safe = parameterizeInputs(redactor.json(body), store.secretInfos(project).map(s => s.name));
           if (!Value.Check(scenarioSchema, safe)) throw new Problem(422, '記録した操作手順の形式が正しくありません。');
           const scenario = store.addScenarioCandidate(result.asset.id, null, safe);
           write({ assetId: result.asset.id, scenarioId: scenario.id, job: result.job });
@@ -356,9 +369,9 @@ try {
     }
     default:
       process.stdout.write('bun run ki new <name>\nbun run ki projects | assets <project>\nbun run ki import <project> <file> --consent\n'
-        + 'bun run ki work | analyze <asset> --scope <all|kt|scenes|lectures|audio|visual|screen|knowledge|alignment>\n'
+        + 'bun run ki work | analyze <asset> --scope <all|kt|scenes|lectures|audio|visual|screen|playwright|knowledge|alignment>\n'
         + 'bun run ki status|retry|cancel <job>\nbun run ki export <asset> <format> <file> --audience review\nbun run ki search <query>\n'
-        + 'bun run ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved]\n'
+        + 'bun run ki import <project> <file> --consent --capture screen [--navigation <log> | --start-url <URL>] | scenarios <asset> | scenario-export <scenario> <out.zip> [--audience review|approved] [--script-only]\n'
         + 'bun run ki secret set <project> <NAME> [--kind secret|sensitive] [--origin URL]... [--password-only] (値は標準入力) | secret list <project>\n'
         + 'bun run ki verify <scenario> [--param NAME=VALUE]... [--revision ID] [--brave | --headed] [--allow-destructive] | verify-origins <project> [URL...]\n'
         + 'bun run ki record <project> <URL>\n'

@@ -104,7 +104,7 @@ export function useScenarioRevision({ detail, time, run, refresh }: {
 
   return {
     key, list, items, item, projectSecrets, edit, setEdit, busy, stale, setStale, approveError, confirm, setConfirm,
-    segments, latest, conflict, change, choose, create, save, approve, remove, reload,
+    segments, latest, conflict, change, choose, create, save, approve, remove, reload, chooseLatest: () => setSelected(null),
   };
 }
 

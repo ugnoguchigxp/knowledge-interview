@@ -5,7 +5,7 @@
  * 画面から読んだ文字列は、すべて JSON.stringify で文字列リテラルにするか、1行のコメントに整えてから出力する。
  * 生成コードのロケーターの意味は runtime 側（検証実行）と共通で、変更するときは両方をそろえる。
  */
-import { resultModes } from './scenario-parameters.js';
+import { resultModes, selectByLabel } from './scenario-parameters.js';
 import { ktBlocker, unanswered } from './kt.js';
 import type { Expectation, ScenarioBody, SecretInfo, Step, Target, TargetCore, TextValue } from './contracts.js';
 
@@ -140,12 +140,13 @@ export function lintScenario(body: ScenarioBody, secretNames: readonly string[])
     useText(where, step.url);
     for (const e of [...step.expect, ...(step.when ? [step.when] : [])]) {
       useText(where, e.text);
+      if (e.kind === 'exactText' && e.text?.kind === 'literal' && !e.text.text.trim()) add(where + ' 完全一致で確認する文字を指定してください。');
       if (e.kind === 'result') {
         if (!e.result?.emptyText.trim()) add(where + ': 0件の場合に表示される文言を指定してください。');
         if (!e.result?.mode) add(where + ': 検索結果の期待値を切り替えるパラメータが必要です。');
         else useParam(where, e.result.mode, false);
       }
-      if (!['url', 'text', 'title'].includes(e.kind)) {
+      if (!['url', 'text', 'title', 'exactText'].includes(e.kind)) {
         if (!e.target || !locatorExpression(e.target)) add(where + ': 期待状態・条件の要素を特定できません。');
       } else if (e.target && !locatorExpression(e.target)) {
         add(where + ': 期待状態・条件の要素を特定できません。');
@@ -195,6 +196,7 @@ function condition(when: Expectation): string | null {
   const located = when.target ? locatorExpression(when.target) : null;
   if (when.target && !located) return null;
   switch (when.kind) {
+    case 'exactText': return text ? 'await ' + (located ?? 'page') + '.getByText(' + text + ', { exact: true }).isVisible()' : null;
     case 'result': {
       const expression = resultExpression(when, located, text);
       return expression ? 'await ' + expression + '.isVisible()' : null;
@@ -217,6 +219,8 @@ function expectation(e: Expectation): { code: string } | { problem: string } {
   const located = e.target ? locatorExpression(e.target) : null;
   if (e.target && !located) return { problem: '期待状態の要素を特定できません' };
   switch (e.kind) {
+    case 'exactText': return text ? { code: 'await expect(' + (located ?? 'page') + '.getByText(' + text + ', { exact: true })).toBeVisible();' }
+      : { problem: '完全一致で確認する文字を指定してください' };
     case 'result': {
       const expression = resultExpression(e, located, text);
       return expression ? { code: 'await expect(' + expression + ').toBeVisible();' } : { problem: '検索結果の照合に必要な設定がありません' };
@@ -295,7 +299,9 @@ function action(body: ScenarioBody, step: Step, sensitive: Set<string>): Built {
       const text = value?.kind === 'literal' || value?.kind === 'param' ? textExpression(value) : null;
       if (!text) block('値が指定されていないか、使えない種別です');
       else if (value?.kind === 'param' && sensitive.has(value.name ?? '')) block('機密パラメータは入力欄への入力以外には使えません');
-      else lines.push('await ' + loc + (step.action === 'select' ? '.selectOption(' : '.setInputFiles(') + text + ');');
+      else if (step.action === 'select' && selectByLabel(step)) {
+        lines.push('await ' + loc + '.selectOption({ label: ' + text + ' });');
+      } else lines.push('await ' + loc + (step.action === 'select' ? '.selectOption(' : '.setInputFiles(') + text + ');');
       break;
     }
     case 'press':
@@ -390,8 +396,11 @@ export function generateSpec(body: ScenarioBody, options: CodegenOptions): strin
   const inputs = new Set<string>();
   for (const step of body.steps) {
     if (step.review?.state === 'excluded') continue;
+    if (body.recordingRange?.method === 'recording' && !step.when && step.value?.kind === 'param' && !sensitive.has(step.value.name)) {
+      inputs.add(step.value.name);
+    }
     for (const e of [...step.expect, ...(step.when ? [step.when] : [])]) {
-      if (e.kind !== 'result') continue;
+      if (e.kind !== 'result' && e.kind !== 'exactText') continue;
       if (e.text?.kind === 'param') inputs.add(e.text.name);
     }
   }

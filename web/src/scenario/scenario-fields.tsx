@@ -1,4 +1,4 @@
-import { renameParameter } from '../../../src/scenario-parameters.js';
+import { parameterizeInputs, renameParameter } from '../../../src/scenario-parameters.js';
 import { useId, useState } from 'react';
 import { paramNamePattern } from '../../../src/contracts.js';
 import type { ScenarioBody, ScenarioParameter, SecretInfo } from '../client.js';
@@ -26,6 +26,11 @@ export function ScenarioFields({ body, onChange, secrets }: {
       onChange={(event) => patch({ origins: event.target.value.split('\n') })} />
       {body.origins.some((entry) => entry.trim() && !originRule.test(entry.trim()))
         && <small role="alert" className="error-text">接続先は https://ホスト名 の形式にしてください。</small>}</label>
+    {body.steps.some(s => ['fill', 'select'].includes(s.action) && s.value?.kind === 'literal' && s.value.text) &&
+      <div className="tools">
+        <button type="button" onClick={() => onChange(parameterizeInputs(body, secrets.map(s => s.name)))}>入力・選択をまとめて変数にする</button>
+        <small>固定の入力と選択を変数に置き換えます。保存前に対象と照合条件を確認してください。</small>
+      </div>}
     <details open={body.parameters.length > 0 || undefined}><summary>パラメータ <span className="count">{body.parameters.length} 件</span></summary>
       <div className="stack">
         <small>名前を変えると入力と照合に使う変数名も変わります。実行用ZIPには例の値を含めません。</small>

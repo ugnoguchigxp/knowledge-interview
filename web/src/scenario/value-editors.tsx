@@ -130,6 +130,7 @@ export function ExpectationEditor({ label, value, paramNames, onChange }: {
         onChange={e => onChange({ ...value, result: { mode: value.result?.mode ?? '', emptyText: e.target.value } })} /></label>
       <small>下に結果の範囲と、検索欄で使った変数を指定します。match では範囲内の値、empty では0件の表示を完全一致で確認します。</small>
     </fieldset>}
+    {value.kind === 'exactText' && <small>範囲を空にするとページ全体から探します。検索結果を確認するときは、結果の表や一覧を指定すると他の場所の表示と区別できます。</small>}
     {needsTarget(value.kind) && <TargetFields target={value.target ?? {}} onChange={(target) => onChange({ ...value, target })} />}
     {needsText(value.kind) && <TextValueEditor label={label + ' の文字'} value={value.text ?? { kind: 'literal', text: '' }} paramNames={paramNames}
       onChange={(text) => onChange({ ...value, text })} />}

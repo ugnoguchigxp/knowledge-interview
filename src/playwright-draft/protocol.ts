@@ -3,6 +3,7 @@ import type { ScenarioItem } from '../contracts.js';
 export type DraftSetup = {
   model: 'mlx' | 'provider' | null;
   provider?: string;
+  recordingOcr?: 'macos' | 'configured' | 'none';
   origins: string[];
   goal: string;
   frames: number;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Job, ScenarioBody, ScenarioItem, Step } from '../../../src/contracts.js';
-import { answerStep, ktBlocker, reviewLabels, unanswered, type Reply } from '../../../src/kt.js';
+import { answerStep, ktBlocker, priorInputs, reviewLabels, startUrlOf, unanswered, type Reply } from '../../../src/kt.js';
+import { fieldLabel } from '../../../src/scenario-parameters.js';
 import type { DraftSetup } from '../../../src/playwright-draft/protocol.js';
 import { assetUrl, clock, dateLabel, errorText, scenarioUrl, send, useRemote, type Capabilities, type Detail, type Run } from '../client.js';
 import { AutoDraft } from './auto-draft.js';
@@ -23,6 +24,7 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
   const latest = jobs[0];
   const running = latest && ['queued', 'running'].includes(latest.state);
   const transcript = detail.transcripts.find(t => t.id === asset.transcriptId);
+  const onlyRecording = latest?.scope === 'playwright';
   const count = transcript?.segments.length ?? 0;
   const sceneCount = detail.evidence.filter(e => e.scene).length;
   const drafts = rev.items.filter(item => hasReview(item) || item.draft.body.recordingRange);
@@ -30,8 +32,9 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
   const ready = !!capabilities?.screen?.kt;
   const setup = useRemote<DraftSetup>(ready ? assetUrl(asset.id) + '/playwright' : null, sceneCount);
   const automatic = setup?.value?.model && setup.value.frames >= 2;
-  const first = rev.item?.draft.body.steps.find(s => s.action === 'navigate')?.url;
-  const initialUrl = first?.kind === 'literal' ? first.text : asset.screen?.navigation?.[0]?.url ?? '';
+  const first = rev.item?.draft.body.steps.find(s => s.action === 'navigate');
+  const firstUrl = first && rev.item && startUrlOf(rev.item.draft.body, first);
+  const initialUrl = firstUrl && /^https?:/.test(firstUrl) ? firstUrl : asset.screen?.navigation?.[0]?.url ?? '';
   const generated = draft ? undefined : drafts.find(item => item.id === rev.item?.id);
   const todo = draft?.draft.body.steps.filter(unanswered).length;
   const pending = (progress: number) => running && latest.scope === 'kt' && latest.progress <= progress;
@@ -49,8 +52,9 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
       <button type="button" onClick={() => open('scenarios')}>保存済みの手順の検証へ</button>
       <small>「検証」でログイン済みの Brave を選ぶと、AI へ送信せず新しいタブで再生できます。</small>
     </div>}
-    {setup?.value && <AutoDraft setup={setup.value} detail={detail} initialUrl={initialUrl} time={time} seek={seek}
+    {setup?.value && <AutoDraft setup={setup.value} detail={detail} items={rev.items} initialUrl={initialUrl} time={time} seek={seek}
       disabled={rev.busy || !!rev.edit?.dirty || !!rev.stale || running} timeline={() => open('timeline')}
+      queued={() => { rev.chooseLatest(); rev.reload(); refresh(); }}
       saved={item => { rev.choose(item.id); rev.reload(); refresh(); }} />}
     {setup?.error && <p className="notice">自動作成の設定を取得できません。{setup.error}</p>}
     {generated && rev.edit?.id === generated.id && <section className="panel stack">
@@ -62,7 +66,7 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
       <CodePreview edit={rev.edit} item={generated} asset={asset} secrets={rev.projectSecrets} />
     </section>}
     <section className="panel stack">
-      <div className="panel-heading"><h2>録画から仕事を引き継ぐ</h2>
+      <div className="panel-heading"><h2>{onlyRecording ? '録画からの作成状況' : '録画から仕事を引き継ぐ'}</h2>
         <span className="badge">{asset.playbackReady ? '再生準備済み' : '再生準備中'}</span></div>
       <div className="kt-progress">
         <button type="button" onClick={() => open('transcript')}>文字起こし<strong>{count ? count + ' 発話' :
@@ -77,13 +81,14 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
       {!ready && capabilities && <p role="alert">保存済みの下書きは閲覧できます。抽出・回答の保存・ZIP 出力には、サーバーとワーカーを再起動して画面を再読み込みしてください。</p>}
       {running && <div role="status"><p>{latest.stage}　{latest.progress}%</p><progress max={100} value={latest.progress} /></div>}
       {latest?.error && <p className="error-text" role="alert">{latest.error}</p>}
-      {!drafts.length && <p>原本の画面と発話から、操作・判断・例外を整理します。開始 URL は後で回答できます。
+      {onlyRecording && <p>画面の変化と文字から手順を推定します。この処理では文字起こしや KT 抽出を行いません。</p>}
+      {!onlyRecording && !drafts.length && <p>原本の画面と発話から、操作・判断・例外を整理します。開始 URL は後で回答できます。
         {count > 0 && '採用中の文字起こしを使います。'}</p>}
-      {(missing || (!asset.info.audio && !count)) && <p className="notice">発話を取得できていません。
+      {!onlyRecording && (missing || (!asset.info.audio && !count)) && <p className="notice">発話を取得できていません。
         <button type="button" className="link" onClick={() => open('speakers')}>字幕を追加する</button>か、音声認識の設定を確認してください。</p>}
-      {latest?.scope === 'kt' && latest.notices.length > 0 && <details><summary>解析からのお知らせ（{latest.notices.length} 件）</summary>
+      {(latest?.scope === 'kt' || latest?.scope === 'playwright') && latest.notices.length > 0 && <details><summary>解析からのお知らせ（{latest.notices.length} 件）</summary>
         {latest.notices.map(n => <p key={n}>{n}</p>)}</details>}
-      {!running && (!drafts.length || missing) && <button type="button" className="primary" disabled={busy || !ready}
+      {!running && !onlyRecording && (!drafts.length || missing) && <button type="button" className="primary" disabled={busy || !ready}
         onClick={extract}>この録画から KT を抽出</button>}
       {rev.list?.error && <p role="alert">{rev.list.error}</p>}
       {drafts.length > 0 && (!draft || drafts.length > 1) && <label>保存した下書き
@@ -94,12 +99,13 @@ export function KtPanel({ rev, detail, time, seek, run, open, refresh, capabilit
     </section>
     {draft && rev.edit?.id === draft.id && <details className="kt-manual" key={draft.id}
       open={!automatic || !!draft.draft.body.recordingRange}>
-      <summary>録画のメモから手動で編集{todo ? '（未確認 ' + todo + ' 件）' : ''}</summary>
+      <summary>{draft.draft.body.recordingRange?.method === 'recording' ? '録画から作成した手順とコード' : '録画のメモから手動で編集'}{todo ? '（未確認 ' + todo + ' 件）' : ''}</summary>
       <Questions detail={detail} rev={rev} edit={rev.edit} item={draft} seek={seek} open={open} ready={ready} />
     </details>}
-    {!!drafts.length && !missing && <details className="panel"><summary>録画からもう一度抽出する</summary>
+    {(!!drafts.length || onlyRecording) && !missing && <details className="panel"><summary>{onlyRecording ? '別途 KT を抽出する' : '録画からもう一度抽出する'}</summary>
+      {onlyRecording && <p>KT 抽出には別の設定が適用されます。設定によっては音声・文字起こし・画面画像を外部に送信します。</p>}
       <p>採用中の文字起こしを使い、既存の回答は元の下書きに残します。新しい下書きはここで選べます。</p>
-      <button type="button" disabled={busy || running || !ready || rev.edit?.dirty} onClick={extract}>この録画から KT を再抽出</button></details>}
+      <button type="button" disabled={busy || running || !ready || rev.edit?.dirty} onClick={extract}>{onlyRecording ? 'この録画から KT を抽出' : 'この録画から KT を再抽出'}</button></details>}
   </div>;
 }
 
@@ -107,7 +113,8 @@ function Questions({ rev, detail, edit, item, seek, open, ready }: Pick<Props, '
   edit: Edit; item: ScenarioItem; ready: boolean;
 }) {
   const [selected, select] = useState('');
-  const [code, showCode] = useState(false);
+  const local = edit.body.recordingRange?.method === 'recording';
+  const [code, showCode] = useState(local && !edit.body.steps.some(unanswered));
   const rows = edit.body.steps.filter(s => s.review);
   const pending = rows.filter(unanswered);
   const blocker = ktBlocker(edit.body);
@@ -137,6 +144,14 @@ function Questions({ rev, detail, edit, item, seek, open, ready }: Pick<Props, '
     <div className="panel-heading"><div><h2>{edit.body.title}</h2>
       <small>{rows.length - pending.length} / {rows.length} 件を確認　·　{rows.filter(s => s.review?.state === 'later').length} 件保留</small></div>
       <button type="button" onClick={() => showCode(!code)}>{code ? '質問に戻る' : 'コードを見る'}</button></div>
+    {local && <div className="stack">
+      <small>操作 {edit.body.steps.filter(s => s.review?.state !== 'excluded').length} 件　·　実行時の変数 {edit.body.parameters.length} 件</small>
+      <ol className="kt-results">{edit.body.steps.map((s, i) => <li key={s.id}>
+        {s.span ? <button className="time-link" type="button" onClick={() => seek(s.span!.startUs)}>{clock(s.span.startUs)}</button> : <span>{i + 1}</span>}
+        <span>{s.intent || s.action}{s.value?.kind === 'param' && <strong>　{fieldLabel(s)} ← {s.value.name}</strong>}
+          {unanswered(s) && '（要確認）'}{s.review?.state === 'excluded' && '（対象外）'}</span>
+      </li>)}</ol>
+    </div>}
     <progress value={rows.length - pending.length} max={rows.length} aria-label="KT の確認状況" />
     {edit.transcriptId !== detail.asset.transcriptId && <p className="notice">文字起こしの版が変わりました。引用は抽出時の版です。再抽出するか、根拠を確認してください。</p>}
     {(rev.stale || edit.dirty) && <p className="notice">{rev.stale || '操作手順に未保存の変更があります。操作手順で先に保存してください。'}</p>}
@@ -182,7 +197,7 @@ function Questions({ rev, detail, edit, item, seek, open, ready }: Pick<Props, '
 
 const fields = {
   human: '担当者に依頼する内容', click: 'クリックする表示名', fill: '入力欄のラベル',
-  select: '選択欄のラベル', expect: '確認する表示文字', url: '検証環境の開始 URL',
+  select: '選択欄のラベル', expectParam: '表示を確認する変数', expect: '確認する表示文字', url: '検証環境の開始 URL',
 };
 
 function AnswerForm({ body, step, disabled, save }: {
@@ -191,14 +206,16 @@ function AnswerForm({ body, step, disabled, save }: {
   const review = step.review!;
   const start = review.kind === 'start';
   const finish = review.kind === 'finish';
-  const initial = start ? 'url' : step.action === 'assert' ? 'expect'
+  const refs = priorInputs(body, step.id);
+  const textRef = step.expect[0]?.kind === 'exactText' ? step.expect[0].text : undefined;
+  const initial = start ? 'url' : step.action === 'assert' ? textRef?.kind === 'param' ? 'expectParam' : 'expect'
     : step.action === 'fill' || step.action === 'select' || step.action === 'click' ? step.action : finish ? 'expect' : 'human';
   const [action, setAction] = useState<keyof typeof fields>(initial);
-  const label = step.target?.label || step.target?.text || step.target?.name || step.target?.placeholder || '';
-  const [text, setText] = useState(start ? step.url?.kind === 'literal' ? step.url.text : ''
+  const label = fieldLabel(step);
+  const [text, setText] = useState(start ? startUrlOf(body, step)
     : initial === 'human' ? step.value?.kind === 'human' && step.source !== '未確認' ? step.value.message : ''
       : label || step.expect[0]?.target?.text || '');
-  const [param, setParam] = useState(step.value?.kind === 'param' ? step.value.name : '');
+  const [param, setParam] = useState(step.value?.kind === 'param' ? step.value.name : textRef?.kind === 'param' ? textRef.name : '');
   const [error, setError] = useState('');
   const variable = action === 'fill' || action === 'select';
   function apply(reply: Reply) {
@@ -214,14 +231,20 @@ function AnswerForm({ body, step, disabled, save }: {
       {step.action === 'human' && review.state === 'answered' && ' 現在は人がログインして開始します。'}</small>
       : <label>手順への反映方法<select disabled={disabled} value={action} onChange={e => {
         const next = e.target.value as keyof typeof fields;
+        if (next === 'expectParam' || action === 'expectParam') setParam('');
         setAction(next); setText(next === 'human' ? '' : label); setError('');
       }}>
         <option value="human">人に判断や操作を依頼</option>
         <option value="expect">表示された文字を確認</option>
+        {!!refs.length && <option value="expectParam">先に入力・選択した値の表示を完全一致で確認</option>}
         {!finish && <><option value="click">クリック（実行時に再確認）</option>
           <option value="fill">変数を入力</option><option value="select">変数を選択</option></>}
       </select></label>}
-    <label htmlFor="kt-reply">{fields[action]}{action === 'human'
+    <label htmlFor="kt-reply">{fields[action]}{action === 'expectParam'
+      ? <select id="kt-reply" disabled={disabled} required value={param} onChange={e => setParam(e.target.value)}>
+          <option value="">変数を選択</option>
+          {refs.map(p => <option key={p.name} value={p.name}>{p.name}　{p.description}</option>)}
+        </select> : action === 'human'
       ? <textarea id="kt-reply" value={text} rows={2} disabled={disabled} required maxLength={500} onChange={e => setText(e.target.value)} />
       : <input id="kt-reply" type={start ? 'url' : 'text'} value={text} autoComplete="off" placeholder={start ? 'https://…' : ''}
         disabled={disabled} required maxLength={start ? 2000 : 200} onChange={e => setText(e.target.value)} />}</label>

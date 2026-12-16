@@ -9,6 +9,7 @@ import { chromium, type Browser, type BrowserContext, type Locator } from 'playw
 import { locatorFor } from './locator.js';
 import { resultCheck } from './result-check.js';
 export { locatorFor } from './locator.js';
+import { selectByLabel } from './scenario-parameters.js';
 import { ktBlocker } from './kt.js';
 import { Problem, providerEndpoint, type Config } from './config.js';
 import type {
@@ -391,6 +392,13 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
       };
       const label = expectation.target ? describeTarget(expectation.target) : '';
       switch (expectation.kind) {
+        case 'exactText': {
+          const root = expectation.target ? need() : page;
+          const text = textOf(expectation.text);
+          if (!text.trim()) throw new Error('完全一致で確認する文字を指定してください。');
+          await root.getByText(text, { exact: true }).waitFor({ state: 'visible', timeout: waitMs });
+          return;
+        }
         case 'result': {
           const { empty, text } = resultCheck(expectation, textOf);
           const found = empty ? page.getByText(text, { exact: true }) : need().getByText(text, { exact: true }).first();
@@ -660,7 +668,8 @@ export async function verifyScenario(input: VerifyInput): Promise<VerifyOutput> 
         case 'select': {
           const locator = await target();
           if (step.destructive) await confirm();
-          await locator.selectOption(textOf(step.value));
+          const value = textOf(step.value);
+          await locator.selectOption(selectByLabel(step) ? { label: value } : value);
           break;
         }
         case 'upload':

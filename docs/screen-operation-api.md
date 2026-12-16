@@ -13,6 +13,17 @@
 | KT の抽出 | 取り込み時に `capture=screen&scope=kt` を付けるか、既存録画に `POST /api/assets/:asset/jobs` で `{ mode, scope: 'kt' }` を指定する。原本全編が対象。採用中の発話を再利用し、なければ音声認識を試みる。知識候補と、各ステップに質問を持つシナリオを保存する | editor |
 | 画面解析 | `POST /api/assets/:asset/jobs` に `{ mode, scope: 'screen' }`。`capture: 'screen'` の素材では `scope: 'all'` でも、映像の根拠候補（visual）の代わりに画面解析（screen）を行う | editor |
 
+## 画面録画だけからの Playwright 作成
+
+`GET /api/capabilities` の `screen.playwright` が true の場合に利用できます。`GET /api/assets/:asset/playwright` の `recordingOcr` は macOS の Vision なら `macos`、設定済みの端末内 OCR なら `configured`、未設定なら `none` です。
+
+| 操作 | パスと入出力 | 権限 |
+| --- | --- | --- |
+| 取り込み | `POST /api/projects/:project/assets?consent=yes&capture=screen&scope=playwright` で録画を送る。開始 URL を後から指定できる | editor |
+| 既存の画面録画からの作成 | `POST /api/assets/:asset/jobs` に `{ mode: 'Fast', scope: 'playwright', startUrl?, section? }`。区間は `{ startUs, endUs }`。URL に認証情報やクエリを含めない。接続先の許可は変更しない | editor |
+
+メディアの準備と画面解析のみ実行し、外部モデル、文字起こし、レクチャーの注釈、検証用ブラウザを使いません。完了時に `recordingRange.method` が `recording` の下書きを追加します。入力と選択を変数化し、同じ変数を使う照合を `value` と `selected` に記録します。`exactText` は `text` に対応する表示を完全一致で確認し、`target` を指定すると対象範囲を絞ります。要確認の手順がある間はテストをスキップします。
+
 ## 実画面からの自動作成
 
 以下は editor 以上で利用できます。セッションは開始した利用者・素材・API プロセスに紐づきます。検証用の接続先の許可は所有者が別に設定します。

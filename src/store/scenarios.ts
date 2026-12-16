@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Problem, now } from '../config.js';
 import type { Role, ScenarioBody, ScenarioInput, ScenarioItem, ScenarioRevision, ScenarioRun, StepRunResult } from '../contracts.js';
-import { ktBlocker, startAddress } from '../kt.js';
+import { ktBlocker, startAddress, startUrlOf } from '../kt.js';
 import { Domain, type Row, encode, decode } from './shared.js';
 import type { Asset } from './types.js';
 
@@ -72,7 +72,7 @@ export class Scenarios extends Domain {
         throw new Problem(422, '除外済みの場面を操作に戻すには、KT の回答を変更してください。');
       }
       if (step.review?.kind === 'start' && step.action === 'navigate' && step.url?.kind === 'literal') {
-        try { startAddress(step.url.text); } catch { throw new Problem(422, '認証情報などを含まない検証用 URL を入力してください。'); }
+        try { startAddress(startUrlOf(body, step)); } catch { throw new Problem(422, '認証情報などを含まない検証用 URL を入力してください。'); }
       }
     }
     const ids = body.steps.map((step) => step.id);

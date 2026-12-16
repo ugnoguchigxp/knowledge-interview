@@ -13,6 +13,7 @@ import {
   type CaptureKind, type DocumentLayout, type Evidence, type KnowledgeInput, type Mode, type ProjectInput, type ProviderKind,
   type Role, type ScenarioInput, type SecretInfoInput, type TranscriptInput,
 } from './contracts.js';
+import { startAddress } from './kt.js';
 import { lintScenario } from './codegen.js';
 import { formats, generateScenario, guardSecrets, snapshot, templates, writeReport, writeScenario, writeTimeline, type Format, type Template } from './export.js';
 import {
@@ -47,6 +48,7 @@ const jobInput = Type.Object({
   base: Type.Optional(stringId),
   scope: Type.Optional(Type.Union(jobScopes.filter((value) => value !== 'verify').map((value) => Type.Literal(value)))),
   section: Type.Optional(section),
+  startUrl: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })),
 }, strict);
 const evidenceInput = Type.Object({
   kind: Type.Union([Type.Literal('image'), Type.Literal('video'), Type.Literal('audio')]),
@@ -233,7 +235,7 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     const model = await ktModelConfig(config);
     const lectures = generation || !!model.knowledgeModel;
     return { brave: !config.tokens.size && !!config.brave && existsSync(config.brave),
-      screen: { kt: true, scenes: true, lectures, ocr: !!(config.python && config.ocrModel), vision: !!(config.python && config.visionModel),
+      screen: { kt: true, playwright: true, scenes: true, lectures, ocr: !!(config.python && config.ocrModel), vision: !!(config.python && config.visionModel),
         vault: vault.kind, llm: generation },
       correction: config.correctionModel ? 'external' : localCorrectionModel(model) ? 'local' : null,
       fast: !!config.asrUrl || !!config.japaneseAsr || (existsSync(config.whisperBin) && existsSync(config.whisperModel)),
@@ -318,10 +320,10 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     if (store.access(req.params.project, user) !== 'viewer') return assets.map(publicAsset);
     return assets.map((asset) => publicAsset({ ...asset, groups: [], ...viewerKeyframes(asset, approvedEvidence(asset.id)) }));
   });
-  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind; scope?: 'media' | 'all' | 'kt' } }>('/api/projects/:project/assets', {
+  app.post<{ Params: { project: string }; Querystring: { mode?: Mode; consent?: string; capture?: CaptureKind; scope?: 'media' | 'all' | 'kt' | 'playwright' } }>('/api/projects/:project/assets', {
     schema: { querystring: Type.Object({
       mode: Type.Optional(modeSchema), consent: Type.Literal('yes'), capture: Type.Optional(Type.Enum(captureKinds)),
-      scope: Type.Optional(Type.Enum(['all', 'media', 'kt'])),
+      scope: Type.Optional(Type.Enum(['all', 'media', 'kt', 'playwright'])),
     }, strict) },
   }, async (req, reply) => {
     const name = actor(req);
@@ -450,7 +452,13 @@ export function createApi(config: Config, store: Store, webRoot = resolve('web/d
     if ((req.body.scope === 'correction' || req.body.scope === 'dictionary') && req.body.base !== asset.transcriptId) {
       throw new Problem(409, '採用版が変わっています。文字起こしを再読み込みしてください。');
     }
-    return reply.code(202).send(store.enqueue(asset.id, req.body.mode, req.body.scope || 'all', req.body.section || null));
+    let startUrl: string | undefined;
+    if (req.body.startUrl) {
+      try { startUrl = startAddress(req.body.startUrl); }
+      catch { throw new Problem(422, '認証情報やクエリを含まない検証用 URL を指定してください。'); }
+      await rejectSecrets(asset.projectId, startUrl);
+    }
+    return reply.code(202).send(store.enqueue(asset.id, req.body.mode, req.body.scope || 'all', req.body.section || null, null, startUrl));
   });
   for (const operation of ['cancel', 'retry'] as const) {
     app.post<{ Params: { job: string } }>('/api/jobs/:job/' + operation, async (req) => {
